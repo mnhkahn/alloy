@@ -1,6 +1,7 @@
 //! Opt-in task monitoring runs independently of rendering, focus and lock state.
 mod codex;
 mod command;
+mod herdr;
 mod native;
 pub use native::install_integrations;
 mod kimi;
@@ -94,8 +95,10 @@ fn monitor(shared: Arc<Shared>) {
         };
         let (native, mut errors) = native.scan();
         let (codex, codex_errors) = codex.scan();
+        let (herdr, herdr_errors) = herdr::scan();
         errors.extend(codex_errors);
-        let agents = merge_agents(native, codex);
+        errors.extend(herdr_errors);
+        let agents = merge_agents(native, codex, herdr);
         let mut state = shared.state.lock().unwrap();
         if state.stop {
             return;
@@ -124,11 +127,16 @@ fn monitor(shared: Arc<Shared>) {
     }
 }
 
-fn merge_agents(mut native: Vec<Agent>, codex: Vec<Agent>) -> Vec<Agent> {
-    native.extend(codex);
-    native.sort_by(|a, b| (&a.name, &a.title, &a.id).cmp(&(&b.name, &b.title, &b.id)));
-    native.dedup_by(|a,b| a.id == b.id);
-    native
+fn merge_agents(native: Vec<Agent>, codex: Vec<Agent>, herdr: Vec<Agent>) -> Vec<Agent> {
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::with_capacity(native.len() + codex.len() + herdr.len());
+    for agent in native.into_iter().chain(codex).chain(herdr) {
+        if seen.insert(agent.id.clone()) {
+            merged.push(agent);
+        }
+    }
+    merged.sort_by(|a, b| (&a.name, &a.title, &a.id).cmp(&(&b.name, &b.title, &b.id)));
+    merged
 }
 
 #[cfg(test)]
@@ -172,7 +180,38 @@ mod tests {
             id: format!("codex:{id}"), name: "Codex".into(), title: format!("Task {id}"),
             project: "/same-project".into(), source: "Codex".into(),
         });
-        assert_eq!(merge_agents(vec![], agents.to_vec()).len(), 2);
+        assert_eq!(merge_agents(vec![], agents.to_vec(), vec![]).len(), 2);
+    }
+    #[test]
+    fn merges_and_dedups_codex_and_herdr_agents() {
+        let codex = vec![Agent {
+            id: "codex:1".into(),
+            name: "Codex".into(),
+            title: "Build".into(),
+            project: "/p".into(),
+            source: "Codex".into(),
+        }];
+        let herdr = vec![
+            Agent {
+                id: "codex:1".into(),
+                name: "codex".into(),
+                title: "".into(),
+                project: "/p".into(),
+                source: "Herdr".into(),
+            },
+            Agent {
+                id: "herdr:/tmp/herdr.sock:term_1".into(),
+                name: "agy".into(),
+                title: "".into(),
+                project: "/p".into(),
+                source: "Herdr".into(),
+            },
+        ];
+        let merged = merge_agents(vec![], codex, herdr);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "codex:1");
+        assert_eq!(merged[0].source, "Codex");
+        assert_eq!(merged[1].name, "agy");
     }
     #[test]
     #[ignore = "manual smoke test against running local native agent tasks"]
@@ -181,13 +220,16 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let (codex, errors) = codex::Codex::default().scan();
         assert!(errors.is_empty(), "{errors:?}");
+        let (herdr, errors) = herdr::scan();
+        assert!(errors.is_empty(), "{errors:?}");
         eprintln!(
-            "Native: {}; Codex: {}",
+            "Native: {}; Codex: {}; Herdr: {}",
             serde_json::to_string(&native).unwrap(),
-            serde_json::to_string(&codex).unwrap()
+            serde_json::to_string(&codex).unwrap(),
+            serde_json::to_string(&herdr).unwrap()
         );
         assert!(
-            !codex.is_empty() || !native.is_empty(),
+            !codex.is_empty() || !native.is_empty() || !herdr.is_empty(),
             "Start a local task before running this smoke test"
         );
         let monitor = Monitor::new(true);
