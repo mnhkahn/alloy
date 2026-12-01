@@ -202,6 +202,37 @@ fn model_settings(data: &Value, path: &std::path::Path) -> Result<Value, String>
     Ok(settings.ai_settings())
 }
 
+fn save_pre_commit_settings(data: &Value, path: &std::path::Path) -> Result<Value, String> {
+    let mut settings = alloy::projects::Projects::read(path)?;
+    if let Some(enabled) = data["enabled"].as_bool() {
+        settings.pre_commit.enabled = enabled;
+    }
+    if let Some(rust) = data["rust"].as_bool() {
+        settings.pre_commit.rust = rust;
+    }
+    if let Some(go) = data["go"].as_bool() {
+        settings.pre_commit.go = go;
+    }
+    if let Some(js) = data["js"].as_bool() {
+        settings.pre_commit.js = js;
+    }
+    let repo_root = string(data, "repo_root").trim();
+    if !repo_root.is_empty() && data.get("repo_command").is_some() {
+        settings
+            .pre_commit
+            .set_repo_command(repo_root, string(data, "repo_command"));
+    }
+    settings.save(path)?;
+    Ok(settings.ai_settings())
+}
+
+fn load_pre_commit_settings() -> alloy::pre_commit::PreCommitSettings {
+    alloy::projects::store_path()
+        .and_then(|path| alloy::projects::Projects::read(&path))
+        .map(|projects| projects.pre_commit)
+        .unwrap_or_default()
+}
+
 fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     let op = string(data, "op");
     let path = string(data, "path");
@@ -214,6 +245,9 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     }
     if matches!(op, "register_model" | "select_model" | "remove_model") {
         return model_settings(data, &alloy::projects::store_path()?);
+    }
+    if op == "save_pre_commit_settings" {
+        return save_pre_commit_settings(data, &alloy::projects::store_path()?);
     }
     if op == "save_acp_settings" {
         let agents: Vec<alloy::projects::AcpAgent> =
@@ -437,10 +471,14 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
             } else {
                 BTreeMap::new()
             };
+            let mut check_paths = paths.clone();
+            check_paths.extend(partial.keys().cloned());
+            alloy::pre_commit::run_for_paths(&repo.root, &check_paths, &load_pre_commit_settings())?;
             repo.commit_parts(string(data, "message"), &paths, &partial)?;
             message = "Committed staged changes.".into();
         }
         "commit" => {
+            alloy::pre_commit::run_for_repo(&repo, &load_pre_commit_settings())?;
             repo.commit(string(data, "message"))?;
             message = "Committed staged changes.".into();
         }
@@ -455,6 +493,7 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
                     );
                 }
             }
+            alloy::pre_commit::run_for_repo(&repo, &load_pre_commit_settings())?;
             let generated = alloy::cmsg::generate_and_commit_confirmed(
                 &repo,
                 if confirmed_tree.is_empty() {
@@ -782,5 +821,43 @@ mod model_settings_tests {
         assert_eq!(model_settings(&json!({"op":"remove_model","name":"first"}),&path).unwrap()["selected_model"],"second");
         assert_eq!(model_settings(&json!({"op":"remove_model","name":"second"}),&path).unwrap()["selected_model"],"");
         assert!(alloy::projects::Projects::read(&path).unwrap().direct_models.is_empty());
+    }
+
+    #[test]
+    fn save_and_reload_pre_commit_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let saved = save_pre_commit_settings(
+            &json!({
+                "op": "save_pre_commit_settings",
+                "enabled": true,
+                "rust": true,
+                "go": false,
+                "js": true,
+                "repo_root": "/tmp/example-repo",
+                "repo_command": "cargo fmt --manifest-path shared/core/Cargo.toml -- --check"
+            }),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(saved["pre_commit"]["enabled"], true);
+        assert_eq!(saved["pre_commit"]["go"], false);
+        assert_eq!(
+            saved["pre_commit"]["repo_commands"]["/tmp/example-repo"],
+            "cargo fmt --manifest-path shared/core/Cargo.toml -- --check"
+        );
+        let cleared = save_pre_commit_settings(
+            &json!({
+                "op": "save_pre_commit_settings",
+                "repo_root": "/tmp/example-repo",
+                "repo_command": "   "
+            }),
+            &path,
+        )
+        .unwrap();
+        assert!(cleared["pre_commit"]["repo_commands"]
+            .as_object()
+            .unwrap()
+            .is_empty());
     }
 }

@@ -28,6 +28,8 @@ pub struct Projects {
     pub direct_models: Vec<crate::llm::ModelConfig>,
     #[serde(default)]
     pub selected_model: String,
+    #[serde(default)]
+    pub pre_commit: crate::pre_commit::PreCommitSettings,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AcpAgent {
@@ -58,6 +60,7 @@ impl Default for Projects {
             selected_acp: "Xiaoli".into(),
             direct_models: Vec::new(),
             selected_model: String::new(),
+            pre_commit: crate::pre_commit::PreCommitSettings::default(),
         }
     }
 }
@@ -196,7 +199,7 @@ impl Projects {
             })
             .collect();
         serde_json::json!({"ok":true,"acp_agents":self.acp_agents,"selected_acp":self.selected_acp,
-            "direct_models":models,"selected_model":self.selected_model,"snapshot":null,"document":null})
+            "direct_models":models,"selected_model":self.selected_model,"pre_commit":self.pre_commit,"snapshot":null,"document":null})
     }
     /// Create or update a profile. A blank key preserves an existing credential.
     pub fn register_model(&mut self, mut model: crate::llm::ModelConfig) -> Result<(), String> {

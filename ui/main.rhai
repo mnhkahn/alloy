@@ -32,6 +32,9 @@ fn state_schema() { #{ fields: #{
     selected_model: string_field(""), registration_type: string_field("acp"),
     model_protocol: string_field("openai_chat"), model_protocol_open: bool_field(false), model_base_url: string_field(""), model_id: string_field(""), model_api_key: string_field(""),
     selected_acp: string_field("Xiaoli"), acp_new_name: string_field(""), acp_new_command: string_field(""), acp_clear_new_fields: bool_field(false), acp_message: string_field(""),
+    pre_commit_enabled: bool_field(true), pre_commit_rust: bool_field(true), pre_commit_go: bool_field(true), pre_commit_js: bool_field(true),
+    pre_commit_repo_commands: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
+    pre_commit_repo_cmd_input: string_field(""),
     projects: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     project_sessions: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     selecting: bool_field(false), pending_path: string_field(""), pending_staged: bool_field(false),
@@ -360,6 +363,7 @@ fn acp_page_open(ctx, payload) {
     ctx.set_state("acp_page_open",true);
     ctx.set_state("acp_message","");
     ctx.set_state("projects_open",false);
+    sync_pre_commit_repo_input(ctx);
     if !ctx.get_state("projects_loading") {
         ctx.set_state("projects_loading",true); ctx.start_task("alloy.git","execute",#{op:"projects"},Fn("projects_loaded"),Fn("projects_failed"));
     }
@@ -367,9 +371,57 @@ fn acp_page_open(ctx, payload) {
 fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");ctx.set_state("acp_page_open",false);}
 fn acp_agent_list(ctx) {let agents=ctx.get_state("acp_agents");if agents==() {[]} else {agents}}
 fn direct_model_list(ctx) {let models=ctx.get_state("direct_models");if models==() {[]} else {models}}
+fn sync_pre_commit_repo_input(ctx) {
+    let s=ctx.get_state("snapshot");
+    let map=ctx.get_state("pre_commit_repo_commands");
+    if s!=() && map!=() && s.root in map {
+        ctx.set_state("pre_commit_repo_cmd_input", map[s.root]);
+    } else {
+        ctx.set_state("pre_commit_repo_cmd_input", "");
+    }
+}
 fn apply_ai_settings(ctx,result) {
     ctx.set_state("acp_agents",result.acp_agents);ctx.set_state("selected_acp",result.selected_acp);
     if "direct_models" in result {ctx.set_state("direct_models",result.direct_models);ctx.set_state("selected_model",result.selected_model);}
+    if "pre_commit" in result && result.pre_commit != () {
+        let pc=result.pre_commit;
+        ctx.set_state("pre_commit_enabled", pc.enabled);
+        ctx.set_state("pre_commit_rust", pc.rust);
+        ctx.set_state("pre_commit_go", pc["go"]);
+        ctx.set_state("pre_commit_js", pc.js);
+        ctx.set_state("pre_commit_repo_commands", pc.repo_commands);
+        sync_pre_commit_repo_input(ctx);
+    }
+}
+fn save_pre_commit(ctx, extra) {
+    if ctx.get_state("busy") || ctx.get_state("projects_loading") {return;}
+    let data=#{
+        op:"save_pre_commit_settings",
+        enabled:ctx.get_state("pre_commit_enabled"),
+        rust:ctx.get_state("pre_commit_rust"),
+        "go":ctx.get_state("pre_commit_go"),
+        js:ctx.get_state("pre_commit_js")
+    };
+    for key in extra.keys() {data[key]=extra[key];}
+    ctx.set_state("busy",true);sync_update_guard(ctx);acp_status(ctx,"正在保存提交前检查配置…");
+    ctx.start_task("alloy.git","execute",data,Fn("acp_settings_saved"),Fn("acp_settings_failed"));
+}
+fn pre_commit_toggle(ctx, field) {
+    let key=`pre_commit_${field}`;
+    let next=!ctx.get_state(key);
+    ctx.set_state(key, next);
+    let extra=#{}; extra[field]=next;
+    save_pre_commit(ctx, extra);
+}
+fn pre_commit_repo_cmd_change(ctx, value) {ctx.set_state("pre_commit_repo_cmd_input", value);}
+fn pre_commit_save_repo_cmd(ctx, payload) {
+    let s=ctx.get_state("snapshot"); if s==() {return;}
+    save_pre_commit(ctx, #{repo_root:s.root, repo_command:ctx.get_state("pre_commit_repo_cmd_input")});
+}
+fn pre_commit_clear_repo_cmd(ctx, payload) {
+    let s=ctx.get_state("snapshot"); if s==() {return;}
+    ctx.set_state("pre_commit_repo_cmd_input", "");
+    save_pre_commit(ctx, #{repo_root:s.root, repo_command:""});
 }
 fn acp_agent_command(agent) {if "command" in agent && agent.command!="" {agent.command} else {`${agent.path} acp`}}
 fn acp_options(ctx) {
@@ -1151,8 +1203,39 @@ fn acp_config_page(ctx) {
         column(fields).with_style(style().gap(px(12))),
         row([button(ctx,if ctx.get_state("busy") {"保存中…"} else {"注册 / 更新"},if ctx.get_state("registration_type")=="model" {Fn("model_register")} else {Fn("acp_add_agent")},(),!ctx.get_state("busy") && !ctx.get_state("projects_loading"))]).with_style(style().gap(px(8))),
         text(ctx.get_state("acp_message")).with_key("acp-settings-status").with_style(style().font_size(px(13))),
+        pre_commit_settings_section(ctx),
         small("配置自动保存，无需手动编辑配置文件。")
     ]).with_style(style().flex_grow().overflow_y_scroll().padding(px(28)).gap(px(12)).background(theme_color("surface")))
+}
+fn pre_commit_check_option(ctx, key, field, label, enabled) {
+    let checked=ctx.get_state(`pre_commit_${field}`);
+    let can_click=enabled && !ctx.get_state("busy") && !ctx.get_state("projects_loading");
+    let box=check_box(ctx,label,checked,false,Fn("pre_commit_toggle"),field,can_click).with_key(key);
+    row([box,text(label).with_style(style().font_size(px(13)))]).with_style(style().gap(px(6)).items_center())
+}
+fn pre_commit_settings_section(ctx) {
+    let enabled=ctx.get_state("pre_commit_enabled");
+    let s=ctx.get_state("snapshot");
+    let busy=ctx.get_state("busy") || ctx.get_state("projects_loading");
+    let nodes=[
+        text("提交前检查 (Pre-Commit)").with_style(style().font_size(px(16)).font_weight(700)),
+        small("提交前按暂存文件自动检测并执行格式检查，未通过时阻止提交并展示详情（仅检查，不修改文件）。"),
+        pre_commit_check_option(ctx,"pre-commit-enabled","enabled","启用提交前检查",true),
+        row([
+            pre_commit_check_option(ctx,"pre-commit-rust","rust","Rust (cargo fmt --check)",enabled),
+            pre_commit_check_option(ctx,"pre-commit-go","go","Go (gofmt -l)",enabled),
+            pre_commit_check_option(ctx,"pre-commit-js","js","JS/TS (biome / prettier / eslint)",enabled)
+        ]).with_style(style().gap(px(16)).items_center())
+    ];
+    if s != () {
+        nodes.push(small(`当前仓库：${s.root}`));
+        nodes.push(input::Input(#{key:"pre-commit-repo-command",label:"当前仓库自定义命令（可选，填写后覆盖自动检测）",value:ctx.get_state("pre_commit_repo_cmd_input"),placeholder:"例如：cargo fmt --manifest-path shared/core/Cargo.toml -- --check",on_change:Fn("pre_commit_repo_cmd_change"),on_submit:Fn("pre_commit_save_repo_cmd"),disabled:busy || !enabled}));
+        nodes.push(row([
+            button(ctx,"保存仓库命令",Fn("pre_commit_save_repo_cmd"),(),!busy && enabled).with_key("pre-commit-save-repo-cmd"),
+            button(ctx,"恢复自动检测",Fn("pre_commit_clear_repo_cmd"),(),!busy && enabled).with_key("pre-commit-clear-repo-cmd")
+        ]).with_style(style().gap(px(8))));
+    }
+    column(nodes).with_key("pre-commit-settings").with_style(style().padding_top(px(12)).gap(px(10)).border_top(px(1)).border_color(theme_color("border")))
 }
 fn history_request(ctx,op,extra) {
     audio_stop(ctx);
@@ -1491,6 +1574,7 @@ fn view(ctx) {
         small(if s == () {"A home for your changes"} else {`${s.branch}  ·  ${s.upstream}`}),
         row([
             awake_checkbox(ctx),
+            button(ctx,"Settings",Fn("acp_page_open"),(),true).with_key("open-settings"),
             button(ctx,"Log",Fn("history_toggle"),(),s != ()).with_style(style().background(if ctx.get_state("log_mode") {theme_color("selection")} else {theme_color("surface_raised")})),
             button(ctx,"Tree",Fn("tree_toggle"),(),s != ()).with_key("repository-tree").with_style(style().background(if ctx.get_state("tree_mode") {theme_color("selection")} else {theme_color("surface_raised")})),
             button(ctx,shortcut_label(ctx,"Refresh","alloy.refresh"),Fn("refresh"),(),s != ()),button(ctx,shortcut_label(ctx,"Fetch","alloy.fetch"),Fn("fetch"),(),s != ()),button(ctx,shortcut_label(ctx,"Pull","alloy.pull_prompt"),Fn("pull_prompt"),(),s != ()),button(ctx,shortcut_label(ctx,"Push","alloy.push_prompt"),Fn("push_prompt"),(),s != ()),button(ctx,shortcut_label(ctx,"Tag…","alloy.tag"),Fn("tag_prompt"),(),s != ())

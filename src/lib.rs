@@ -8,6 +8,7 @@ pub mod git;
 pub mod history;
 mod git_proxy;
 pub mod llm;
+pub mod pre_commit;
 pub mod preview;
 pub mod preferences;
 pub mod projects;
