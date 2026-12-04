@@ -1,5 +1,5 @@
-mod audio_player;
 mod app_icon;
+mod audio_player;
 mod bridge;
 mod check;
 mod shortcuts;
@@ -95,7 +95,10 @@ fn prepare(
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--install-agent-integrations") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--install-agent-integrations")
+    {
         if let Err(error) = alloy::awake::install_integrations() {
             eprintln!("{error}");
             std::process::exit(1);
@@ -103,7 +106,7 @@ fn main() {
         return;
     }
 
-    if args.first().is_some_and(|v| v=="--updater-probe") {
+    if args.first().is_some_and(|v| v == "--updater-probe") {
         #[cfg(target_os = "macos")]
         #[allow(deprecated)]
         unsafe {
@@ -111,8 +114,12 @@ fn main() {
             NSApplication::sharedApplication(nil);
         }
         updater::start();
-        if updater::available() {println!("Sparkle updater initialized successfully");}
-        else {eprintln!("Updater is unavailable in this bundle");std::process::exit(1);}
+        if updater::available() {
+            println!("Sparkle updater initialized successfully");
+        } else {
+            eprintln!("Updater is unavailable in this bundle");
+            std::process::exit(1);
+        }
         return;
     }
     let check = args.first().is_some_and(|v| v == "--check");
@@ -187,7 +194,11 @@ mod render_tests {
         alloy::git::run(dir.path(), &["init", "-b", "main"], None).unwrap();
         let repo = alloy::git::Repository::open(dir.path().to_str().unwrap()).unwrap();
         std::fs::create_dir(dir.path().join("assets")).unwrap();
-        std::fs::write(dir.path().join("assets/code-signing-cert.pem"), "public certificate").unwrap();
+        std::fs::write(
+            dir.path().join("assets/code-signing-cert.pem"),
+            "public certificate",
+        )
+        .unwrap();
         repo.stage("assets/code-signing-cert.pem").unwrap();
         super::check::check(Some(json!({
             "ok":false,"message":"AI commit blocked: sensitive filenames require your confirmation.",

@@ -1,7 +1,7 @@
 //! AI commit messages from the staged diff, mirroring the xiaoli git-cmsg flow:
 //! prepare the staged diff, compact it for the model, generate, sanitize, commit.
-use crate::llm;
 use crate::git::Repository;
+use crate::llm;
 
 const TOTAL_BUDGET: usize = 12 * 1024;
 const FILE_LIMIT: usize = 24 * 1024;
@@ -215,13 +215,18 @@ pub fn generate_and_commit_confirmed(
     let started = std::time::Instant::now();
     crate::diagnostics::event("commit.start", serde_json::json!({"repo": repo.root}));
     let result = generate_and_commit_inner(repo, confirmed_tree);
-    crate::diagnostics::event("commit.finish", serde_json::json!({
-        "elapsed_ms": started.elapsed().as_millis(),
-        "generated": result.is_ok(),
-        "committed": result.as_ref().is_ok_and(|value| value.commit_result.is_ok()),
-    }));
+    crate::diagnostics::event(
+        "commit.finish",
+        serde_json::json!({
+            "elapsed_ms": started.elapsed().as_millis(),
+            "generated": result.is_ok(),
+            "committed": result.as_ref().is_ok_and(|value| value.commit_result.is_ok()),
+        }),
+    );
     result.map_err(|error| {
-        let location = crate::diagnostics::path().map(|p| p.display().to_string()).unwrap_or_default();
+        let location = crate::diagnostics::path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         format!("{error}\n生成诊断日志：{location}")
     })
 }
@@ -246,11 +251,14 @@ fn generate_and_commit_inner(
         error
     })?;
     let message = sanitize(&raw).map_err(|error| {
-        crate::diagnostics::event("commit.invalid_output", serde_json::json!({
-            "output_bytes": raw.len(),
-            "output": crate::diagnostics::excerpt(&raw),
-            "truncated": raw.len() > 16 * 1024,
-        }));
+        crate::diagnostics::event(
+            "commit.invalid_output",
+            serde_json::json!({
+                "output_bytes": raw.len(),
+                "output": crate::diagnostics::excerpt(&raw),
+                "truncated": raw.len() > 16 * 1024,
+            }),
+        );
         error
     })?;
     // Keep the generated text available to the UI even when Git rejects the commit.
@@ -261,7 +269,10 @@ fn generate_and_commit_inner(
     } else {
         repo.commit(&message)
     };
-    crate::diagnostics::event("commit.git_result", serde_json::json!({"ok": commit_result.is_ok()}));
+    crate::diagnostics::event(
+        "commit.git_result",
+        serde_json::json!({"ok": commit_result.is_ok()}),
+    );
     Ok(GeneratedCommit {
         message,
         commit_result,

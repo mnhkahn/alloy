@@ -21,57 +21,116 @@ struct Handler {
 }
 impl ScriptViewExtension for GitExtension {
     fn configure_runtime(&self, runtime: &mut UiRuntimeState) -> Result<(), String> {
-        runtime.capabilities.register(
-            CapabilityDescriptor {
-                id: CapabilityId::parse("alloy.audio").map_err(|e| e.to_string())?,
-                version: semver::Version::new(1, 0, 0),
-                methods: ["status", "toggle", "restart", "stop"].into_iter().map(|name| (name.into(), CapabilityMethod { input: ValueSchema::UiValue, output: ValueSchema::UiValue })).collect(),
-            },
-            crate::audio_player::AudioPlayer::default(),
-        ).map_err(|e| e.to_string())?;
-        runtime.capabilities.register(
-            CapabilityDescriptor {
-                id: CapabilityId::parse("alloy.awake").map_err(|e| e.to_string())?,
-                version: semver::Version::new(1, 0, 0),
-                methods: BTreeMap::from([
-                    ("status".into(), CapabilityMethod { input: ValueSchema::Null, output: ValueSchema::UiValue }),
-                    ("set_enabled".into(), CapabilityMethod { input: ValueSchema::UiValue, output: ValueSchema::UiValue }),
-                ]),
-            },
-            AwakeCapabilities::new(
-                self.fixture.is_none(),
-                if self.fixture.is_none() { Some(alloy::preferences::store_path()?) } else { None },
-            )?,
-        ).map_err(|e| e.to_string())?;
-        runtime.capabilities.register(
-            CapabilityDescriptor {
-                id: CapabilityId::parse("alloy.update").map_err(|e| e.to_string())?,
-                version: semver::Version::new(1, 0, 0),
-                methods: BTreeMap::from([
-                    ("status".into(), CapabilityMethod {input:ValueSchema::Null, output:ValueSchema::UiValue}),
-                    ("check".into(), CapabilityMethod {input:ValueSchema::Null, output:ValueSchema::UiValue}),
-                    ("guard".into(), CapabilityMethod {input:ValueSchema::UiValue, output:ValueSchema::UiValue}),
-                ]),
-            },
-            UpdateCapabilities {disabled:self.fixture.is_some()},
-        ).map_err(|e| e.to_string())?;
-        runtime.capabilities.register(
-            CapabilityDescriptor {
-                id: CapabilityId::parse("alloy.clipboard").map_err(|e| e.to_string())?,
-                version: semver::Version::new(1, 0, 0),
-                methods: BTreeMap::from([(
-                    "write".into(),
-                    CapabilityMethod {
-                        input: ValueSchema::UiValue,
-                        output: ValueSchema::Null,
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.audio").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: ["status", "toggle", "restart", "stop"]
+                        .into_iter()
+                        .map(|name| {
+                            (
+                                name.into(),
+                                CapabilityMethod {
+                                    input: ValueSchema::UiValue,
+                                    output: ValueSchema::UiValue,
+                                },
+                            )
+                        })
+                        .collect(),
+                },
+                crate::audio_player::AudioPlayer::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.awake").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "status".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "set_enabled".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                AwakeCapabilities::new(
+                    self.fixture.is_none(),
+                    if self.fixture.is_none() {
+                        Some(alloy::preferences::store_path()?)
+                    } else {
+                        None
                     },
-                )]),
-            },
-            ClipboardCapabilities {
-                live: self.fixture.is_none(),
-                last_written: None,
-            },
-        ).map_err(|e| e.to_string())?;
+                )?,
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.update").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "status".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "check".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "guard".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                UpdateCapabilities {
+                    disabled: self.fixture.is_some(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.clipboard").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([(
+                        "write".into(),
+                        CapabilityMethod {
+                            input: ValueSchema::UiValue,
+                            output: ValueSchema::Null,
+                        },
+                    )]),
+                },
+                ClipboardCapabilities {
+                    live: self.fixture.is_none(),
+                    last_written: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
         runtime
             .assets
             .register("preview", PreviewAssets)
@@ -83,8 +142,20 @@ impl ScriptViewExtension for GitExtension {
                     id: CapabilityId::parse("alloy.boot").map_err(|e| e.to_string())?,
                     version: semver::Version::new(1, 0, 0),
                     methods: BTreeMap::from([
-                        ("file_rows".into(), CapabilityMethod {input:ValueSchema::UiValue, output:ValueSchema::UiValue}),
-                        ("project_rows".into(), CapabilityMethod {input:ValueSchema::UiValue, output:ValueSchema::UiValue}),
+                        (
+                            "file_rows".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "project_rows".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
                         (
                             "shortcuts".into(),
                             CapabilityMethod {
@@ -144,7 +215,12 @@ impl AsyncCapabilityHandler for Handler {
             // Read-only summaries must not queue behind ACP or network operations.
             if matches!(
                 string(&data, "op"),
-                "projects" | "project_summaries" | "open_file" | "open_folder" | "tree" | "tree_preview"
+                "projects"
+                    | "project_summaries"
+                    | "open_file"
+                    | "open_folder"
+                    | "tree"
+                    | "tree_preview"
             ) {
                 return execute(&data, &initial).map(to_ui);
             }
@@ -183,7 +259,11 @@ impl AsyncCapabilityHandler for Handler {
                             .or_else(|| s.files.first())
                             .and_then(|f| r.comparison_for_entry(f, false, true).ok())
                     });
-                    let merge_message = repo.as_ref().zip(snapshot.as_ref()).filter(|(_, s)| s.merging).and_then(|(r, _)| r.merge_message().ok());
+                    let merge_message = repo
+                        .as_ref()
+                        .zip(snapshot.as_ref())
+                        .filter(|(_, s)| s.merging)
+                        .and_then(|(r, _)| r.merge_message().ok());
                     json!({ "ok": false, "message": error, "snapshot": snapshot, "document": document, "merge_message": merge_message })
                 }
             };
@@ -202,16 +282,25 @@ fn model_settings(data: &Value, path: &std::path::Path) -> Result<Value, String>
     let name = string(data, "name");
     match string(data, "op") {
         "register_model" => {
-            let model = serde_json::from_value(data["model"].clone()).map_err(|_| "模型配置格式无效。")?;
+            let model =
+                serde_json::from_value(data["model"].clone()).map_err(|_| "模型配置格式无效。")?;
             settings.register_model(model)?;
         }
         "select_model" => {
-            if !settings.direct_models.iter().any(|m| m.name == name) {return Err("模型已不存在，请刷新后重试。".into());}
+            if !settings.direct_models.iter().any(|m| m.name == name) {
+                return Err("模型已不存在，请刷新后重试。".into());
+            }
             settings.selected_model = name.into();
         }
         "remove_model" => {
             settings.direct_models.retain(|m| m.name != name);
-            if settings.selected_model == name {settings.selected_model = settings.direct_models.first().map(|m| m.name.clone()).unwrap_or_default();}
+            if settings.selected_model == name {
+                settings.selected_model = settings
+                    .direct_models
+                    .first()
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+            }
         }
         _ => return Err("Unknown model settings operation".into()),
     }
@@ -255,7 +344,9 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     let path = string(data, "path");
     if op == "projects" || op == "project_summaries" {
         let projects = alloy::projects::Projects::read(&alloy::projects::store_path()?)?;
-        if op == "project_summaries" { return Ok(json!({"projects":projects.overview()})); }
+        if op == "project_summaries" {
+            return Ok(json!({"projects":projects.overview()}));
+        }
         let mut result = projects.ai_settings();
         result["projects"] = json!(projects.overview());
         return Ok(result);
@@ -301,7 +392,9 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
         let mut settings = alloy::projects::Projects::read(&settings_path)?;
         settings.acp_agents = agents;
         settings.selected_acp = selected_name;
-        if data["activate_acp"] != json!(false) {settings.selected_model.clear();}
+        if data["activate_acp"] != json!(false) {
+            settings.selected_model.clear();
+        }
         if !selected_path.is_empty() {
             settings.xiaoli_path = selected_path;
         }
@@ -388,9 +481,26 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     if matches!(op, "history" | "history_commit" | "history_diff") {
         let mut result = json!({"ok":true,"history_op":op,"history_root":repo.root.to_string_lossy(),"history_id":data["commit_id"],"history_skip":data["skip"]});
         match op {
-            "history" => result["history"] = serde_json::to_value(alloy::history::list(&repo, data["skip"].as_u64().unwrap_or(0) as usize)?).map_err(|e| e.to_string())?,
-            "history_commit" => result["details"] = serde_json::to_value(alloy::history::details(&repo, string(data, "commit_id"))?).map_err(|e| e.to_string())?,
-            _ => result["document"] = serde_json::to_value(alloy::history::diff(&repo, string(data, "commit_id"), path)?).map_err(|e| e.to_string())?,
+            "history" => {
+                result["history"] = serde_json::to_value(alloy::history::list(
+                    &repo,
+                    data["skip"].as_u64().unwrap_or(0) as usize,
+                )?)
+                .map_err(|e| e.to_string())?
+            }
+            "history_commit" => {
+                result["details"] =
+                    serde_json::to_value(alloy::history::details(&repo, string(data, "commit_id"))?)
+                        .map_err(|e| e.to_string())?
+            }
+            _ => {
+                result["document"] = serde_json::to_value(alloy::history::diff(
+                    &repo,
+                    string(data, "commit_id"),
+                    path,
+                )?)
+                .map_err(|e| e.to_string())?
+            }
         }
         return Ok(result);
     }
@@ -490,7 +600,11 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
             };
             let mut check_paths = paths.clone();
             check_paths.extend(partial.keys().cloned());
-            alloy::pre_commit::run_for_paths(&repo.root, &check_paths, &load_pre_commit_settings())?;
+            alloy::pre_commit::run_for_paths(
+                &repo.root,
+                &check_paths,
+                &load_pre_commit_settings(),
+            )?;
             repo.commit_parts(string(data, "message"), &paths, &partial)?;
             message = "Committed staged changes.".into();
         }
@@ -523,19 +637,35 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
             match generated.commit_result {
                 Ok(_) => {
                     committed = true;
-                    let follow_up = repo.head_sha()
+                    let follow_up = repo
+                        .head_sha()
                         .map_err(alloy::tag::TagError::Plain)
-                        .and_then(|head| alloy::commit::finish(&repo, after_commit, &head, flag(data, "push_tag")));
+                        .and_then(|head| {
+                            alloy::commit::finish(
+                                &repo,
+                                after_commit,
+                                &head,
+                                flag(data, "push_tag"),
+                            )
+                        });
                     match follow_up {
                         Ok(done) => message = done,
                         Err(alloy::tag::TagError::Plain(error)) => {
                             operation_ok = false;
                             message = error;
                         }
-                        Err(alloy::tag::TagError::PushFailed {message:error,version,commit,remote,push_url}) => {
+                        Err(alloy::tag::TagError::PushFailed {
+                            message: error,
+                            version,
+                            commit,
+                            remote,
+                            push_url,
+                        }) => {
                             operation_ok = false;
                             message = error;
-                            tag_retry = Some(json!({"version":version,"commit":commit,"remote":remote,"push_url":push_url}));
+                            tag_retry = Some(
+                                json!({"version":version,"commit":commit,"remote":remote,"push_url":push_url}),
+                            );
                         }
                     }
                 }
@@ -588,7 +718,10 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
         }
         "fetch" | "pull" | "push" => {
             if op == "push" && !flag(data, "allow_upstream") && !repo.has_upstream()? {
-                return Err("The upstream configuration changed. Click Push again to confirm its setup.".into());
+                return Err(
+                    "The upstream configuration changed. Click Push again to confirm its setup."
+                        .into(),
+                );
             }
             message = repo.network(op)?;
             if message.trim().is_empty() {
@@ -600,11 +733,11 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     let snapshot = repo.snapshot()?;
     let next_conflict = if matches!(op, "resolve" | "delete") {
         snapshot.files.iter().find(|f| f.conflict)
-    } else { None };
-    let selected = next_conflict.or_else(|| snapshot
-        .files
-        .iter()
-        .find(|f| f.path == path))
+    } else {
+        None
+    };
+    let selected = next_conflict
+        .or_else(|| snapshot.files.iter().find(|f| f.path == path))
         .or_else(|| snapshot.files.iter().find(|f| f.conflict))
         .or_else(|| snapshot.files.first());
     let document = match selected {
@@ -613,11 +746,15 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     };
     let committed_paths = repo.committed_paths()?;
     let mut result = json!({"committed_paths":committed_paths,"ok":operation_ok,"message":message,"snapshot":snapshot,"document":document,"overview":alloy::projects::Overview::from_snapshot(&snapshot)});
-    if snapshot.merging { result["merge_message"] = json!(repo.merge_message().unwrap_or_default()); }
+    if snapshot.merging {
+        result["merge_message"] = json!(repo.merge_message().unwrap_or_default());
+    }
     if op == "ai_commit" {
         result["committed"] = json!(committed);
         result["commit_message"] = json!(commit_message);
-        if let Some(retry) = tag_retry { result["tag_retry"] = retry; }
+        if let Some(retry) = tag_retry {
+            result["tag_retry"] = retry;
+        }
     }
     if matches!(op, "tag_create" | "tag_push") {
         result["tagged"] = json!(true);
@@ -676,7 +813,10 @@ impl AwakeCapabilities {
         };
         let monitor = alloy::awake::Monitor::new(live);
         monitor.set_enabled(enabled);
-        Ok(Self { monitor, preferences_path })
+        Ok(Self {
+            monitor,
+            preferences_path,
+        })
     }
 }
 impl CapabilityHandler for AwakeCapabilities {
@@ -688,15 +828,19 @@ impl CapabilityHandler for AwakeCapabilities {
                     if let Some(path) = &self.preferences_path {
                         let mut preferences = alloy::preferences::Preferences::read(path)?;
                         preferences.keep_awake = enabled;
-                        preferences.save(path).map_err(|e| format!("无法保存保持唤醒设置：{e}"))?;
+                        preferences
+                            .save(path)
+                            .map_err(|e| format!("无法保存保持唤醒设置：{e}"))?;
                     }
                     self.monitor.set_enabled(enabled)
-                },
+                }
                 _ => return Err("Expected keep-awake checkbox value".into()),
             },
             _ => return Err("Unknown keep-awake method".into()),
         };
-        Ok(to_ui(serde_json::to_value(status).map_err(|e| e.to_string())?))
+        Ok(to_ui(
+            serde_json::to_value(status).map_err(|e| e.to_string())?,
+        ))
     }
 }
 
@@ -718,7 +862,13 @@ mod awake_preferences_tests {
             assert!(!restored.monitor.status().active);
         }
         // UI fixtures stay isolated from user preferences.
-        assert!(!AwakeCapabilities::new(false, None).unwrap().monitor.status().enabled);
+        assert!(
+            !AwakeCapabilities::new(false, None)
+                .unwrap()
+                .monitor
+                .status()
+                .enabled
+        );
     }
 
     #[test]
@@ -733,9 +883,13 @@ mod awake_preferences_tests {
 }
 impl CapabilityHandler for Boot {
     fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
-        if method == "file_rows" {return Ok(to_ui(alloy::projects::file_rows(&from_ui(input))));}
+        if method == "file_rows" {
+            return Ok(to_ui(alloy::projects::file_rows(&from_ui(input))));
+        }
         if method == "project_rows" {
-            let UiValue::Array(mut projects) = input else { return Err("Expected project array".into()); };
+            let UiValue::Array(mut projects) = input else {
+                return Err("Expected project array".into());
+            };
             for project in &mut projects {
                 if let UiValue::Map(fields) = project {
                     if let Some(UiValue::String(root)) = fields.get("root") {
@@ -805,14 +959,26 @@ mod merge_tests {
     }
 }
 
-struct UpdateCapabilities { disabled: bool }
+struct UpdateCapabilities {
+    disabled: bool,
+}
 impl CapabilityHandler for UpdateCapabilities {
     fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
-        if self.disabled {return Ok(to_ui(json!({"available":false,"can_check":false})));}
+        if self.disabled {
+            return Ok(to_ui(json!({"available":false,"can_check":false})));
+        }
         match method {
-            "status" => Ok(to_ui(json!({"available":crate::updater::available(),"can_check":crate::updater::can_check()}))),
-            "guard" => {crate::updater::set_blocked(flag(&from_ui(input), "blocked")); Ok(UiValue::Null)},
-            "check" => {crate::updater::check()?; Ok(UiValue::Null)},
+            "status" => Ok(to_ui(
+                json!({"available":crate::updater::available(),"can_check":crate::updater::can_check()}),
+            )),
+            "guard" => {
+                crate::updater::set_blocked(flag(&from_ui(input), "blocked"));
+                Ok(UiValue::Null)
+            }
+            "check" => {
+                crate::updater::check()?;
+                Ok(UiValue::Null)
+            }
             _ => Err("Unknown update action".into()),
         }
     }
@@ -900,21 +1066,43 @@ mod model_settings_tests {
     use super::*;
     #[test]
     fn register_select_update_remove_and_reload_models() {
-        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("preferences.json");
-        let mut initial = alloy::projects::Projects::default();initial.remember("/existing/repo");initial.save(&path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let mut initial = alloy::projects::Projects::default();
+        initial.remember("/existing/repo");
+        initial.save(&path).unwrap();
         let register = |name: &str, key: &str| json!({"op":"register_model","model":{"name":name,"base_url":"http://localhost:8000/v1","model":"test-model","api_key":key}});
         let first = model_settings(&register("first", "test-secret"), &path).unwrap();
-        assert_eq!(first["selected_model"],"first");assert!(!first.to_string().contains("test-secret"));
-        model_settings(&register("second", ""),&path).unwrap();
-        assert_eq!(model_settings(&json!({"op":"select_model","name":"first"}),&path).unwrap()["selected_model"],"first");
-        model_settings(&register("first", ""),&path).unwrap();
+        assert_eq!(first["selected_model"], "first");
+        assert!(!first.to_string().contains("test-secret"));
+        model_settings(&register("second", ""), &path).unwrap();
+        assert_eq!(
+            model_settings(&json!({"op":"select_model","name":"first"}), &path).unwrap()["selected_model"],
+            "first"
+        );
+        model_settings(&register("first", ""), &path).unwrap();
         let saved = alloy::projects::Projects::read(&path).unwrap();
-        assert_eq!(saved.direct_models[0].api_key.as_deref(),Some("test-secret"));
-        assert_eq!(saved.roots,vec!["/existing/repo"]);assert_eq!(saved.acp_agents[0].name,"Xiaoli");
-        assert!(model_settings(&json!({"op":"select_model","name":"missing"}),&path).is_err());
-        assert_eq!(model_settings(&json!({"op":"remove_model","name":"first"}),&path).unwrap()["selected_model"],"second");
-        assert_eq!(model_settings(&json!({"op":"remove_model","name":"second"}),&path).unwrap()["selected_model"],"");
-        assert!(alloy::projects::Projects::read(&path).unwrap().direct_models.is_empty());
+        assert_eq!(
+            saved.direct_models[0].api_key.as_deref(),
+            Some("test-secret")
+        );
+        assert_eq!(saved.roots, vec!["/existing/repo"]);
+        assert_eq!(saved.acp_agents[0].name, "Xiaoli");
+        assert!(model_settings(&json!({"op":"select_model","name":"missing"}), &path).is_err());
+        assert_eq!(
+            model_settings(&json!({"op":"remove_model","name":"first"}), &path).unwrap()["selected_model"],
+            "second"
+        );
+        assert_eq!(
+            model_settings(&json!({"op":"remove_model","name":"second"}), &path).unwrap()["selected_model"],
+            ""
+        );
+        assert!(
+            alloy::projects::Projects::read(&path)
+                .unwrap()
+                .direct_models
+                .is_empty()
+        );
     }
 
     #[test]
@@ -949,9 +1137,11 @@ mod model_settings_tests {
             &path,
         )
         .unwrap();
-        assert!(cleared["pre_commit"]["repo_commands"]
-            .as_object()
-            .unwrap()
-            .is_empty());
+        assert!(
+            cleared["pre_commit"]["repo_commands"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

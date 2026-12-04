@@ -233,8 +233,16 @@ pub fn diff(repo: &Repository, id: &str, path: &str) -> Result<Document> {
     };
     if doc.note.is_empty() && crate::audio::supported_path(path) {
         doc.audio = Some(crate::audio::AudioComparison {
-            left: if change.status == "A" { None } else { Some(crate::audio::prepare(path, &left)) },
-            right: if change.status == "D" { None } else { Some(crate::audio::prepare(path, &right)) },
+            left: if change.status == "A" {
+                None
+            } else {
+                Some(crate::audio::prepare(path, &left))
+            },
+            right: if change.status == "D" {
+                None
+            } else {
+                Some(crate::audio::prepare(path, &right))
+            },
         });
         return Ok(doc);
     }

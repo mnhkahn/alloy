@@ -24,30 +24,49 @@ fn fixture() -> (TempDir, Repository) {
 #[test]
 fn commit_followups_push_only_when_requested_and_bump_patch() {
     use alloy::commit::{AfterCommit, finish};
-    for action in [AfterCommit::None, AfterCommit::Push, AfterCommit::PushAndTag] {
+    for action in [
+        AfterCommit::None,
+        AfterCommit::Push,
+        AfterCommit::PushAndTag,
+    ] {
         let (_dir, repo) = fixture();
         let remote = TempDir::new().unwrap();
         git(remote.path(), &["init", "--bare", "-b", "main"]);
-        git(&repo.root, &["remote", "add", "publish", remote.path().to_str().unwrap()]);
+        git(
+            &repo.root,
+            &["remote", "add", "publish", remote.path().to_str().unwrap()],
+        );
         // The release destination must follow push configuration, even with origin present.
-        git(&repo.root, &["remote", "add", "origin", "/nonexistent/unused-origin.git"]);
+        git(
+            &repo.root,
+            &["remote", "add", "origin", "/nonexistent/unused-origin.git"],
+        );
         git(&repo.root, &["config", "remote.pushDefault", "publish"]);
-        repo.create_tag("v1.2.3", &repo.head_sha().unwrap()).unwrap();
+        repo.create_tag("v1.2.3", &repo.head_sha().unwrap())
+            .unwrap();
         fs::write(repo.root.join("file.txt"), "updated\n").unwrap();
         repo.stage("file.txt").unwrap();
         repo.commit("fix: follow-up test").unwrap();
         let head = repo.head_sha().unwrap();
         finish(&repo, action, &head, true).unwrap();
-        assert_eq!(repo.head_sha().unwrap(), head, "follow-ups must not recommit");
+        assert_eq!(
+            repo.head_sha().unwrap(),
+            head,
+            "follow-ups must not recommit"
+        );
         let remote_head = run(remote.path(), &["rev-parse", "refs/heads/main"], None);
         if action == AfterCommit::None {
             assert!(remote_head.is_err());
         } else {
-            assert_eq!(String::from_utf8(remote_head.unwrap()).unwrap().trim(), head);
+            assert_eq!(
+                String::from_utf8(remote_head.unwrap()).unwrap().trim(),
+                head
+            );
         }
         if action == AfterCommit::PushAndTag {
             assert_eq!(repo.tag_commit("v1.2.4").unwrap(), head);
-            let remote_tag = run(remote.path(), &["rev-parse", "refs/tags/v1.2.4^{}"], None).unwrap();
+            let remote_tag =
+                run(remote.path(), &["rev-parse", "refs/tags/v1.2.4^{}"], None).unwrap();
             assert_eq!(String::from_utf8(remote_tag).unwrap().trim(), head);
         } else {
             assert!(!repo.local_tags().unwrap().contains(&"v1.2.4".to_string()));
@@ -60,7 +79,9 @@ fn failed_commit_push_keeps_commit_and_does_not_create_tag() {
     let (_dir, repo) = fixture();
     let head = repo.head_sha().unwrap();
     let outcome = alloy::commit::finish(&repo, alloy::commit::AfterCommit::PushAndTag, &head, true);
-    assert!(matches!(outcome, Err(alloy::tag::TagError::Plain(message)) if message.contains("Push failed")));
+    assert!(
+        matches!(outcome, Err(alloy::tag::TagError::Plain(message)) if message.contains("Push failed"))
+    );
     assert_eq!(repo.head_sha().unwrap(), head);
     assert!(repo.local_tags().unwrap().is_empty());
 }
@@ -70,15 +91,23 @@ fn dirty_tree_tag_failure_keeps_successful_commit_push() {
     let (_dir, repo) = fixture();
     let remote = TempDir::new().unwrap();
     git(remote.path(), &["init", "--bare", "-b", "main"]);
-    git(&repo.root, &["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    git(
+        &repo.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
     fs::write(repo.root.join("unselected.txt"), "keep this uncommitted").unwrap();
     let head = repo.head_sha().unwrap();
     let outcome = alloy::commit::finish(&repo, alloy::commit::AfterCommit::PushAndTag, &head, true);
-    assert!(matches!(outcome, Err(alloy::tag::TagError::Plain(message)) if message.contains("Commit and Push succeeded; Tag failed")));
+    assert!(
+        matches!(outcome, Err(alloy::tag::TagError::Plain(message)) if message.contains("Commit and Push succeeded; Tag failed"))
+    );
     let remote_head = run(remote.path(), &["rev-parse", "refs/heads/main"], None).unwrap();
     assert_eq!(String::from_utf8(remote_head).unwrap().trim(), head);
     assert!(repo.local_tags().unwrap().is_empty());
-    assert_eq!(fs::read_to_string(repo.root.join("unselected.txt")).unwrap(), "keep this uncommitted");
+    assert_eq!(
+        fs::read_to_string(repo.root.join("unselected.txt")).unwrap(),
+        "keep this uncommitted"
+    );
 }
 
 #[cfg(unix)]
@@ -88,14 +117,35 @@ fn failed_tag_push_retries_same_patch_without_recommitting() {
     let (_dir, repo) = fixture();
     let remote = TempDir::new().unwrap();
     git(remote.path(), &["init", "--bare", "-b", "main"]);
-    git(&repo.root, &["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    git(
+        &repo.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
     let hook = remote.path().join("hooks/update");
-    git(remote.path(), &["config", "core.hooksPath", remote.path().join("hooks").to_str().unwrap()]);
-    fs::write(&hook, "#!/bin/sh\ncase \"$1\" in refs/tags/*) exit 1;; esac\nexit 0\n").unwrap();
+    git(
+        remote.path(),
+        &[
+            "config",
+            "core.hooksPath",
+            remote.path().join("hooks").to_str().unwrap(),
+        ],
+    );
+    fs::write(
+        &hook,
+        "#!/bin/sh\ncase \"$1\" in refs/tags/*) exit 1;; esac\nexit 0\n",
+    )
+    .unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let head = repo.head_sha().unwrap();
     let outcome = alloy::commit::finish(&repo, alloy::commit::AfterCommit::PushAndTag, &head, true);
-    let Err(alloy::tag::TagError::PushFailed {version,commit,remote:remote_name,push_url,..}) = outcome else {
+    let Err(alloy::tag::TagError::PushFailed {
+        version,
+        commit,
+        remote: remote_name,
+        push_url,
+        ..
+    }) = outcome
+    else {
         panic!("expected a retryable tag push failure");
     };
     assert_eq!(version, "v0.0.1");
@@ -912,14 +962,29 @@ fn ai_commit_summary_tolerates_non_utf8_without_rewriting_content() {
     assert!(summary.contains("non-UTF-8"));
     assert!(summary.contains("+font glyph: \u{fffd}"));
     assert!(repo.staged_diff().is_err(), "strict decoding stays strict");
-    assert_eq!(run(&repo.root, &["show", ":legacy.txt"], None).unwrap(), staged);
+    assert_eq!(
+        run(&repo.root, &["show", ":legacy.txt"], None).unwrap(),
+        staged
+    );
     assert_eq!(fs::read(repo.root.join(path)).unwrap(), working);
 
     let snapshot = repo.snapshot().unwrap();
-    let entry = snapshot.files.iter().find(|file| file.path == path).unwrap();
-    assert!(!repo.comparison_for_entry(entry, false, true).unwrap().editable);
+    let entry = snapshot
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap();
+    assert!(
+        !repo
+            .comparison_for_entry(entry, false, true)
+            .unwrap()
+            .editable
+    );
     repo.commit("test: preserve legacy encoding").unwrap();
-    assert_eq!(run(&repo.root, &["show", "HEAD:legacy.txt"], None).unwrap(), staged);
+    assert_eq!(
+        run(&repo.root, &["show", "HEAD:legacy.txt"], None).unwrap(),
+        staged
+    );
     assert_eq!(fs::read(repo.root.join(path)).unwrap(), working);
 }
 
@@ -1358,7 +1423,10 @@ fn staging_tracked_files_under_ignored_directories() {
     fs::write(r.root.join(tracked), "original\n").unwrap();
     git(&r.root, &["add", ".gitignore"]);
     git(&r.root, &["add", "-f", "--", tracked]);
-    git(&r.root, &["commit", "-m", "track a file in an ignored directory"]);
+    git(
+        &r.root,
+        &["commit", "-m", "track a file in an ignored directory"],
+    );
 
     fs::write(r.root.join(tracked), "updated\n").unwrap();
     fs::write(r.root.join(ignored), "local output\n").unwrap();
@@ -1367,7 +1435,8 @@ fn staging_tracked_files_under_ignored_directories() {
     assert_eq!(r.staged_names().unwrap(), vec![tracked]);
 
     fs::write(r.root.join(tracked), "updated again\n").unwrap();
-    r.stage_paths(&[tracked.into(), "new.txt".into()], true).unwrap();
+    r.stage_paths(&[tracked.into(), "new.txt".into()], true)
+        .unwrap();
     assert_eq!(r.staged_names().unwrap(), vec!["new.txt", tracked]);
     assert_eq!(
         run(&r.root, &["show", &format!(":{tracked}")], None).unwrap(),
@@ -1546,7 +1615,10 @@ fn abort_merge_restores_local_commit_and_keeps_new_files() {
 fn upstream_detection_uses_configuration_even_without_a_tracking_ref() {
     let (_dir, r) = fixture();
     assert!(!r.has_upstream().unwrap());
-    git(&r.root, &["remote", "add", "origin", "/alloy-test/missing-remote"]);
+    git(
+        &r.root,
+        &["remote", "add", "origin", "/alloy-test/missing-remote"],
+    );
     git(&r.root, &["config", "branch.main.remote", "origin"]);
     git(&r.root, &["config", "branch.main.merge", "refs/heads/main"]);
     assert!(r.snapshot().unwrap().upstream.is_empty());
@@ -1565,11 +1637,30 @@ fn gitignore_uses_literal_root_relative_rules_and_preserves_files() {
         fs::write(r.root.join(path), "keep").unwrap();
         r.add_to_gitignore(path).unwrap();
         assert_eq!(fs::read_to_string(r.root.join(path)).unwrap(), "keep");
-        assert!(run(&r.root, &["--no-literal-pathspecs", "check-ignore", "--", path], None).is_ok());
+        assert!(
+            run(
+                &r.root,
+                &["--no-literal-pathspecs", "check-ignore", "--", path],
+                None
+            )
+            .is_ok()
+        );
         assert!(!r.snapshot().unwrap().files.iter().any(|f| f.path == path));
     }
     fs::write(r.root.join("nested/cache.txt"), "keep").unwrap();
-    assert!(run(&r.root, &["--no-literal-pathspecs", "check-ignore", "--", "nested/cache.txt"], None).is_err());
+    assert!(
+        run(
+            &r.root,
+            &[
+                "--no-literal-pathspecs",
+                "check-ignore",
+                "--",
+                "nested/cache.txt"
+            ],
+            None
+        )
+        .is_err()
+    );
     assert_eq!(run(&r.root, &["diff", "--cached"], None).unwrap(), b"");
 }
 
@@ -1599,7 +1690,13 @@ fn gitignore_preserves_existing_rules_and_tracking() {
     assert!(
         run(
             &r.root,
-            &["--no-literal-pathspecs", "check-ignore", "--no-index", "--", "file.txt"],
+            &[
+                "--no-literal-pathspecs",
+                "check-ignore",
+                "--no-index",
+                "--",
+                "file.txt"
+            ],
             None
         )
         .is_ok()
@@ -1712,25 +1809,39 @@ fn audio_previews_preserve_worktree_index_history_and_deletion_versions() {
     fs::write(repo.root.join(path), staged).unwrap();
     repo.stage(path).unwrap();
     fs::write(repo.root.join(path), working).unwrap();
-    for (is_staged, left, right) in [(false, staged.as_slice(), working.as_slice()), (true, original.as_slice(), staged.as_slice())] {
+    for (is_staged, left, right) in [
+        (false, staged.as_slice(), working.as_slice()),
+        (true, original.as_slice(), staged.as_slice()),
+    ] {
         let doc = repo.document(path, is_staged).unwrap();
         assert!(!doc.editable && doc.images.is_none() && doc.right.is_empty());
         let audio = doc.audio.unwrap();
         for (preview, expected) in [(audio.left.unwrap(), left), (audio.right.unwrap(), right)] {
             assert!(preview.error.is_empty());
-            assert_eq!(alloy::preview::load_asset(&preview.asset).unwrap().1, expected);
+            assert_eq!(
+                alloy::preview::load_asset(&preview.asset).unwrap().1,
+                expected
+            );
         }
     }
     let doc = alloy::history::diff(&repo, &first, path).unwrap();
     let audio = doc.audio.unwrap();
     assert!(audio.left.is_none());
-    assert_eq!(alloy::preview::load_asset(&audio.right.unwrap().asset).unwrap().1, original);
+    assert_eq!(
+        alloy::preview::load_asset(&audio.right.unwrap().asset)
+            .unwrap()
+            .1,
+        original
+    );
     fs::remove_file(repo.root.join(path)).unwrap();
     let deleted = repo.document(path, false).unwrap().audio.unwrap();
     assert!(deleted.left.is_some() && deleted.right.is_none());
     repo.stage(path).unwrap();
     repo.commit("delete audio").unwrap();
-    let deleted = alloy::history::diff(&repo, &repo.head_sha().unwrap(), path).unwrap().audio.unwrap();
+    let deleted = alloy::history::diff(&repo, &repo.head_sha().unwrap(), path)
+        .unwrap()
+        .audio
+        .unwrap();
     assert!(deleted.left.is_some() && deleted.right.is_none());
 }
 
@@ -1741,7 +1852,8 @@ fn audio_uses_media_limit_instead_of_text_limit() {
     fs::write(repo.root.join(path), vec![0; 800_000]).unwrap();
     assert!(repo.document(path, false).unwrap().audio.is_some());
     let file = fs::File::create(repo.root.join(path)).unwrap();
-    file.set_len(alloy::audio::MAX_AUDIO_BYTES as u64 + 1).unwrap();
+    file.set_len(alloy::audio::MAX_AUDIO_BYTES as u64 + 1)
+        .unwrap();
     let doc = repo.document(path, false).unwrap();
     assert!(doc.audio.is_none() && doc.note.contains("Audio exceeds"));
     assert!(!alloy::audio::prepare(path, &[]).error.is_empty());

@@ -229,9 +229,17 @@ mod tests {
             ("cmd-alt-k", "alloy.ai_commit_push", "ai_commit_push"),
             ("cmd-alt-shift-k", "alloy.ai_commit_tag", "ai_commit_tag"),
         ] {
-            assert!(super::SHORTCUTS.iter().any(|entry| entry.0 == key && entry.1 == action && entry.2 == handler));
+            assert!(
+                super::SHORTCUTS
+                    .iter()
+                    .any(|entry| entry.0 == key && entry.1 == action && entry.2 == handler)
+            );
         }
-        assert!(super::SHORTCUTS.iter().any(|entry| entry.0 == "cmd-shift-k" && entry.1 == "alloy.push_prompt"));
+        assert!(
+            super::SHORTCUTS
+                .iter()
+                .any(|entry| entry.0 == "cmd-shift-k" && entry.1 == "alloy.push_prompt")
+        );
     }
     #[test]
     fn bindings_are_unique_and_leave_text_navigation_alone() {

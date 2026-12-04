@@ -442,13 +442,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("projects.json");
         let mut projects = Projects::default();
-        for i in 0..150 { projects.remember(&format!("/projects/{i}")); }
+        for i in 0..150 {
+            projects.remember(&format!("/projects/{i}"));
+        }
         projects.remember("/projects/42");
         projects.save(&path).unwrap();
         let restored = Projects::read(&path).unwrap();
         assert_eq!(restored.roots.len(), 150);
         assert_eq!(restored.roots[0], "/projects/42");
-        assert_eq!(restored.roots.iter().filter(|root| *root == "/projects/42").count(), 1);
+        assert_eq!(
+            restored
+                .roots
+                .iter()
+                .filter(|root| *root == "/projects/42")
+                .count(),
+            1
+        );
         assert!(restored.roots.contains(&"/projects/0".to_string()));
     }
 }

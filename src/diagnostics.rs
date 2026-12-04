@@ -39,7 +39,11 @@ fn append(path: &Path, record: &Value) -> std::io::Result<()> {
     if fs::metadata(path).is_ok_and(|meta| meta.len() >= MAX_BYTES) {
         fs::rename(path, path.with_extension("jsonl.1"))?;
     }
-    let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     serde_json::to_writer(&mut file, record)?;
     file.write_all(b"\n")
@@ -61,11 +65,25 @@ mod tests {
         append(&path, &json!({"output":"异常\n内容"})).unwrap();
         let line = fs::read_to_string(&path).unwrap();
         assert_eq!(line.lines().count(), 1);
-        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["output"], "异常\n内容");
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_BYTES).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["output"],
+            "异常\n内容"
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_BYTES)
+            .unwrap();
         append(&path, &json!({"stage":"next"})).unwrap();
-        assert_eq!(fs::metadata(path.with_extension("jsonl.1")).unwrap().len(), MAX_BYTES);
+        assert_eq!(
+            fs::metadata(path.with_extension("jsonl.1")).unwrap().len(),
+            MAX_BYTES
+        );
         assert!(fs::metadata(&path).unwrap().len() < 100);
         assert!(excerpt(&"汉".repeat(10000)).len() <= 16 * 1024);
     }

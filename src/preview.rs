@@ -155,9 +155,10 @@ fn render_svg(bytes: &[u8]) -> Result<ImagePreview, String> {
                     return None;
                 }
                 if let Ok(format) = image::guess_format(&data) {
-                    let (width, height) = image::ImageReader::with_format(Cursor::new(&*data), format)
-                        .into_dimensions()
-                        .ok()?;
+                    let (width, height) =
+                        image::ImageReader::with_format(Cursor::new(&*data), format)
+                            .into_dimensions()
+                            .ok()?;
                     check_dimensions(width, height).ok()?;
                 }
                 resolve_data(mime, data, options)
@@ -176,7 +177,8 @@ fn render_svg(bytes: &[u8]) -> Result<ImagePreview, String> {
     let tree = match &xml {
         Some(doc) => usvg::Tree::from_xmltree(doc, &options),
         None => usvg::Tree::from_str(source, &options),
-    }.map_err(|e| format!("Cannot read SVG: {e}"))?;
+    }
+    .map_err(|e| format!("Cannot read SVG: {e}"))?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width(), size.height());
     check_dimensions(width, height)?;
@@ -194,7 +196,10 @@ fn render_svg(bytes: &[u8]) -> Result<ImagePreview, String> {
             let asset = format!("{}-wiring-muted", preview.asset);
             let key = asset.strip_prefix("preview/").unwrap();
             cache_asset(key, "image/png", &muted)?;
-            preview.wiring = Some(WiringPreview { muted_asset: asset, nets: diagram.nets });
+            preview.wiring = Some(WiringPreview {
+                muted_asset: asset,
+                nets: diagram.nets,
+            });
         }
     }
     Ok(preview)
@@ -252,7 +257,11 @@ pub(crate) fn cache_audio(bytes: &[u8]) -> Result<String, String> {
         while cache.iter().map(|v| v.bytes.len()).sum::<usize>() + bytes.len() > CACHE_BYTES {
             cache.pop_front();
         }
-        cache.push_back(Cached { key: key.clone(), mime: "application/octet-stream".into(), bytes: bytes.to_vec() });
+        cache.push_back(Cached {
+            key: key.clone(),
+            mime: "application/octet-stream".into(),
+            bytes: bytes.to_vec(),
+        });
     }
     Ok(key)
 }
@@ -309,7 +318,10 @@ mod tests {
         let wiring = preview.wiring.unwrap();
         assert_eq!(wiring.nets.len(), 1);
         let route = serde_json::to_value(&wiring.nets[0]).unwrap();
-        assert_eq!(route["segments"], serde_json::json!([[0.0, 42.0, 34.0], [1.0, 102.0, 34.0]]));
+        assert_eq!(
+            route["segments"],
+            serde_json::json!([[0.0, 42.0, 34.0], [1.0, 102.0, 34.0]])
+        );
         assert_eq!(route["endpoints"][0]["x"], 42.0);
         assert_eq!(route["endpoints"][0]["y"], 34.0);
         assert_eq!(route["endpoints"][1]["device"], "Open end");

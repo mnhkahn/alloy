@@ -1,6 +1,9 @@
 //! Multi-protocol generation for models registered through Alloy's UI.
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::{Duration, Instant}};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const RETRIES: usize = 2;
@@ -78,9 +81,12 @@ fn generate_using(
         crate::diagnostics::event("model.acp_start", serde_json::json!({}));
         let started = Instant::now();
         let result = crate::acp::generate(cwd, system, user);
-        crate::diagnostics::event("model.acp_finish", serde_json::json!({
-            "ok": result.is_ok(), "elapsed_ms": started.elapsed().as_millis(),
-        }));
+        crate::diagnostics::event(
+            "model.acp_finish",
+            serde_json::json!({
+                "ok": result.is_ok(), "elapsed_ms": started.elapsed().as_millis(),
+            }),
+        );
         result
     } else {
         let config = settings
@@ -174,11 +180,14 @@ pub fn generate(config: &ModelConfig, system: &str, user: &str) -> Result<String
     let mut attempt = 0;
     loop {
         let started = Instant::now();
-        crate::diagnostics::event("model.request", serde_json::json!({
-            "provider": config.name, "model": config.model, "protocol": config.protocol,
-            "attempt": attempt + 1, "max_tokens": config.max_tokens,
-            "input_bytes": system.len() + user.len(),
-        }));
+        crate::diagnostics::event(
+            "model.request",
+            serde_json::json!({
+                "provider": config.name, "model": config.model, "protocol": config.protocol,
+                "attempt": attempt + 1, "max_tokens": config.max_tokens,
+                "input_bytes": system.len() + user.len(),
+            }),
+        );
         let mut request = client
             .post(endpoint(&config.base_url, config.protocol))
             .json(&body);
@@ -194,17 +203,23 @@ pub fn generate(config: &ModelConfig, system: &str, user: &str) -> Result<String
         }
         match send(request, config.protocol) {
             Ok(text) => {
-                crate::diagnostics::event("model.success", serde_json::json!({
-                    "attempt": attempt + 1, "elapsed_ms": started.elapsed().as_millis(),
-                    "output_bytes": text.len(),
-                }));
+                crate::diagnostics::event(
+                    "model.success",
+                    serde_json::json!({
+                        "attempt": attempt + 1, "elapsed_ms": started.elapsed().as_millis(),
+                        "output_bytes": text.len(),
+                    }),
+                );
                 return Ok(text);
             }
             Err((retryable, error)) => {
-                crate::diagnostics::event("model.failure", serde_json::json!({
-                    "attempt": attempt + 1, "elapsed_ms": started.elapsed().as_millis(),
-                    "retrying": retryable && attempt < RETRIES,
-                }));
+                crate::diagnostics::event(
+                    "model.failure",
+                    serde_json::json!({
+                        "attempt": attempt + 1, "elapsed_ms": started.elapsed().as_millis(),
+                        "retrying": retryable && attempt < RETRIES,
+                    }),
+                );
                 if !retryable || attempt >= RETRIES {
                     return Err(error);
                 }
@@ -221,13 +236,19 @@ fn send(
 ) -> Result<String, (bool, String)> {
     let response = request.send().map_err(|e| {
         let retryable = e.is_timeout() || e.is_connect() || e.status().is_none();
-        crate::diagnostics::event("model.network_error", serde_json::json!({
-            "timeout": e.is_timeout(), "connect": e.is_connect(),
-        }));
+        crate::diagnostics::event(
+            "model.network_error",
+            serde_json::json!({
+                "timeout": e.is_timeout(), "connect": e.is_connect(),
+            }),
+        );
         (retryable, format!("Model request failed: {e}"))
     })?;
     let status = response.status();
-    crate::diagnostics::event("model.http_status", serde_json::json!({"status": status.as_u16()}));
+    crate::diagnostics::event(
+        "model.http_status",
+        serde_json::json!({"status": status.as_u16()}),
+    );
     if !status.is_success() {
         let detail = response.text().unwrap_or_default();
         let retryable = status.as_u16() == 429 || status.is_server_error();
@@ -236,12 +257,10 @@ fn send(
             format!("Model returned {status}: {}", detail.trim()),
         ));
     }
-    let payload: serde_json::Value = response
-        .json()
-        .map_err(|e| {
-            crate::diagnostics::event("model.invalid_json", serde_json::json!({}));
-            (false, format!("Cannot parse model response: {e}"))
-        })?;
+    let payload: serde_json::Value = response.json().map_err(|e| {
+        crate::diagnostics::event("model.invalid_json", serde_json::json!({}));
+        (false, format!("Cannot parse model response: {e}"))
+    })?;
     let text = response_text(&payload, protocol);
     crate::diagnostics::event("model.response", response_diagnostics(&payload, &text));
     if text.is_empty() {

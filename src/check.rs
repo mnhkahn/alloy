@@ -81,46 +81,139 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
     life.start(&mut engine).map_err(error)?;
     // Reproduce an AI result while the user already has a changed file open.
     // Reloading that selection would clear the pending confirmation on success.
-    let state = |field: &str| runtime.borrow().component_state.get(&state_path, field).cloned().unwrap();
+    let state = |field: &str| {
+        runtime
+            .borrow()
+            .component_state
+            .get(&state_path, field)
+            .cloned()
+            .unwrap()
+    };
     if exercise_large_project {
-        let saved_busy=state("busy");
-        let saved_confirm=state("confirm");
-        runtime.borrow_mut().component_state.set(&state_path,"busy",UiValue::Bool(true)).map_err(error)?;
-        let closing=engine.callback(&compiled,"closing").map_err(error)?;
-        let _=life.invoke_callback_transactional(&engine,&closing,UiValue::Null).map_err(error)?;
-        let tree=life.render(&mut engine).map_err(error)?;
-        for key in ["confirmation-confirm","confirmation-cancel"] {
-            assert_eq!(node_with_key(tree,key).unwrap().attributes().get("disabled"),Some(&UiValue::Bool(false)),"closing must remain possible during an in-flight operation");
+        let saved_busy = state("busy");
+        let saved_confirm = state("confirm");
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "busy", UiValue::Bool(true))
+            .map_err(error)?;
+        let closing = engine.callback(&compiled, "closing").map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &closing, UiValue::Null)
+            .map_err(error)?;
+        let tree = life.render(&mut engine).map_err(error)?;
+        for key in ["confirmation-confirm", "confirmation-cancel"] {
+            assert_eq!(
+                node_with_key(tree, key)
+                    .unwrap()
+                    .attributes()
+                    .get("disabled"),
+                Some(&UiValue::Bool(false)),
+                "closing must remain possible during an in-flight operation"
+            );
         }
-        let cancel=node_with_key(tree,"confirmation-cancel").unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-        let _=life.invoke_callback_transactional(&engine,&cancel,UiValue::Null).map_err(error)?;
-        assert_eq!(state("confirm"),UiValue::String(String::new()));
-        assert_eq!(state("busy"),UiValue::Bool(true),"cancelling the dialog must not unlock Git mutations");
-        runtime.borrow_mut().component_state.set(&state_path,"confirm",UiValue::String("pull".into())).map_err(error)?;
-        let tree=life.render(&mut engine).map_err(error)?;
-        assert_eq!(node_with_key(tree,"confirmation-confirm").unwrap().attributes().get("disabled"),Some(&UiValue::Bool(true)),"confirmation must not start concurrent Git mutations");
-        assert_eq!(node_with_key(tree,"confirmation-cancel").unwrap().attributes().get("disabled"),Some(&UiValue::Bool(false)));
-        runtime.borrow_mut().component_state.set(&state_path,"busy",saved_busy).map_err(error)?;
-        runtime.borrow_mut().component_state.set(&state_path,"confirm",saved_confirm).map_err(error)?;
+        let cancel = node_with_key(tree, "confirmation-cancel")
+            .unwrap()
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let _ = life
+            .invoke_callback_transactional(&engine, &cancel, UiValue::Null)
+            .map_err(error)?;
+        assert_eq!(state("confirm"), UiValue::String(String::new()));
+        assert_eq!(
+            state("busy"),
+            UiValue::Bool(true),
+            "cancelling the dialog must not unlock Git mutations"
+        );
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "confirm", UiValue::String("pull".into()))
+            .map_err(error)?;
+        let tree = life.render(&mut engine).map_err(error)?;
+        assert_eq!(
+            node_with_key(tree, "confirmation-confirm")
+                .unwrap()
+                .attributes()
+                .get("disabled"),
+            Some(&UiValue::Bool(true)),
+            "confirmation must not start concurrent Git mutations"
+        );
+        assert_eq!(
+            node_with_key(tree, "confirmation-cancel")
+                .unwrap()
+                .attributes()
+                .get("disabled"),
+            Some(&UiValue::Bool(false))
+        );
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "busy", saved_busy)
+            .map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "confirm", saved_confirm)
+            .map_err(error)?;
         // Exercise copying and dismissing an operation error banner.
         let saved_error = state("operation_error");
         let saved_copied = state("operation_error_copied");
-        runtime.borrow_mut().component_state.set(&state_path, "operation_error", UiValue::String("提交前检查未通过\nDiff line".into())).map_err(error)?;
-        runtime.borrow_mut().component_state.set(&state_path, "operation_error_copied", UiValue::Bool(false)).map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(
+                &state_path,
+                "operation_error",
+                UiValue::String("提交前检查未通过\nDiff line".into()),
+            )
+            .map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "operation_error_copied", UiValue::Bool(false))
+            .map_err(error)?;
         let tree = life.render(&mut engine).map_err(error)?;
-        let copy_btn = node_with_key(tree, "copy-error").expect("error banner must render a copy button");
-        assert_eq!(copy_btn.attributes().get("disabled"), Some(&UiValue::Bool(false)));
-        let copy_handler = copy_btn.handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-        let _ = life.invoke_callback_transactional(&engine, &copy_handler, UiValue::Null).map_err(error)?;
+        let copy_btn =
+            node_with_key(tree, "copy-error").expect("error banner must render a copy button");
+        assert_eq!(
+            copy_btn.attributes().get("disabled"),
+            Some(&UiValue::Bool(false))
+        );
+        let copy_handler = copy_btn
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let _ = life
+            .invoke_callback_transactional(&engine, &copy_handler, UiValue::Null)
+            .map_err(error)?;
         assert_eq!(state("operation_error_copied"), UiValue::Bool(true));
         let tree = life.render(&mut engine).map_err(error)?;
         assert_eq!(text_occurrences(tree, "已复制"), 1);
-        let dismiss_handler = node_with_key(tree, "dismiss-error").unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-        let _ = life.invoke_callback_transactional(&engine, &dismiss_handler, UiValue::Null).map_err(error)?;
+        let dismiss_handler = node_with_key(tree, "dismiss-error")
+            .unwrap()
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let _ = life
+            .invoke_callback_transactional(&engine, &dismiss_handler, UiValue::Null)
+            .map_err(error)?;
         assert_eq!(state("operation_error"), UiValue::String(String::new()));
         assert_eq!(state("operation_error_copied"), UiValue::Bool(false));
-        runtime.borrow_mut().component_state.set(&state_path, "operation_error", saved_error).map_err(error)?;
-        runtime.borrow_mut().component_state.set(&state_path, "operation_error_copied", saved_copied).map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "operation_error", saved_error)
+            .map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "operation_error_copied", saved_copied)
+            .map_err(error)?;
     }
     if state("sensitive_review") != UiValue::Null {
         let result = UiValue::Map(BTreeMap::from([
@@ -131,12 +224,22 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
             ("sensitive_review".into(), state("sensitive_review")),
         ]));
         let callback = engine.callback(&compiled, "ai_finished").map_err(error)?;
-        let _ = life.invoke_callback_transactional(&engine, &callback, result).map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &callback, result)
+            .map_err(error)?;
         assert_eq!(state("confirm"), UiValue::String("sensitive-commit".into()));
-        assert_eq!(state("selecting"), UiValue::Bool(false), "confirmation must not trigger a selection reload");
+        assert_eq!(
+            state("selecting"),
+            UiValue::Bool(false),
+            "confirmation must not trigger a selection reload"
+        );
         let tree = life.render(&mut engine).map_err(error)?;
         assert_eq!(text_occurrences(tree, "确认并继续 AI 提交"), 1);
-        runtime.borrow_mut().component_state.set(&state_path, "selection_id", UiValue::Integer(0)).map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "selection_id", UiValue::Integer(0))
+            .map_err(error)?;
     }
 
     // Exercise layout modes, ancestor visibility, editor and confirmation branches.
@@ -189,47 +292,117 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         ("projects", UiValue::Array(projects)),
         ("projects_loading", UiValue::Bool(false)),
         ("summaries_pending", UiValue::Bool(false)),
-    ] {runtime.borrow_mut().component_state.set(&state_path, field, value).map_err(error)?;}
+    ] {
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, field, value)
+            .map_err(error)?;
+    }
     let cache_projects = engine.callback(&compiled, "set_projects").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &cache_projects, get("projects")).map_err(error)?;
-    let toggle_projects = engine.callback(&compiled, "projects_toggle").map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &cache_projects, get("projects"))
+        .map_err(error)?;
+    let toggle_projects = engine
+        .callback(&compiled, "projects_toggle")
+        .map_err(error)?;
     let tasks_before_open = runtime.borrow().tasks.active_count();
     let started = std::time::Instant::now();
-    let _ = life.invoke_callback_transactional(&engine, &toggle_projects, UiValue::Bool(true)).map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &toggle_projects, UiValue::Bool(true))
+        .map_err(error)?;
     let tree = life.render(&mut engine).map_err(error)?;
     eprintln!("500-project dropdown render: {:?}", started.elapsed());
     let menu = node_with_key(tree, "project-menu").expect("project dropdown is visible");
-    assert_eq!(overlay_count(menu), 0, "project statistics must not create hundreds of tooltip overlays");
+    assert_eq!(
+        overlay_count(menu),
+        0,
+        "project statistics must not create hundreds of tooltip overlays"
+    );
     let spec = match node_with_key(menu, "project-list").unwrap().kind() {
-        UiNodeKind::VirtualCollection {spec} => spec,
+        UiNodeKind::VirtualCollection { spec } => spec,
         _ => panic!("project dropdown must use a virtual list"),
     };
     assert_eq!(spec.data.len(), 500);
-    assert!(spec.realized.len() < 20, "only visible projects should be built");
+    assert!(
+        spec.realized.len() < 20,
+        "only visible projects should be built"
+    );
     let collection_id = spec.id.clone();
-    runtime.borrow().virtual_requests.request(collection_id, [0, 29, 499]);
+    runtime
+        .borrow()
+        .virtual_requests
+        .request(collection_id, [0, 29, 499]);
     life.realize_virtual_requests(&mut engine).map_err(error)?;
-    for i in [0, 29, 499] {assert!(node_with_key(life.root().unwrap(), &format!("project-/alloy-test/project-{i}")).is_some());}
+    for i in [0, 29, 499] {
+        assert!(
+            node_with_key(
+                life.root().unwrap(),
+                &format!("project-/alloy-test/project-{i}")
+            )
+            .is_some()
+        );
+    }
     assert_eq!(get("projects_loading"), UiValue::Bool(false));
-    assert_eq!(runtime.borrow().tasks.active_count(), tasks_before_open, "opening cached projects must not start a scan");
-    let refresh = engine.callback(&compiled, "refresh_project_summaries").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &refresh, UiValue::Null).map_err(error)?;
+    assert_eq!(
+        runtime.borrow().tasks.active_count(),
+        tasks_before_open,
+        "opening cached projects must not start a scan"
+    );
+    let refresh = engine
+        .callback(&compiled, "refresh_project_summaries")
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &refresh, UiValue::Null)
+        .map_err(error)?;
     assert_eq!(get("summaries_pending"), UiValue::Bool(true));
     let tasks_refreshing = runtime.borrow().tasks.active_count();
     assert_eq!(tasks_refreshing, tasks_before_open + 1);
     for value in [false, true, false] {
-        let _ = life.invoke_callback_transactional(&engine, &toggle_projects, UiValue::Bool(value)).map_err(error)?;
-        let _ = life.invoke_callback_transactional(&engine, &refresh, UiValue::Null).map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &toggle_projects, UiValue::Bool(value))
+            .map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &refresh, UiValue::Null)
+            .map_err(error)?;
     }
-    assert_eq!(runtime.borrow().tasks.active_count(), tasks_refreshing, "reopening during refresh must reuse the pending scan");
-    runtime.borrow_mut().component_state.set(&state_path, "summaries_pending", UiValue::Bool(false)).map_err(error)?;
-    runtime.borrow_mut().component_state.set(&state_path, "projects_loading", UiValue::Bool(true)).map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &refresh, UiValue::Null).map_err(error)?;
-    assert_eq!(runtime.borrow().tasks.active_count(), tasks_refreshing, "initial project loading must not overlap a timer scan");
-    for (field, value) in [("projects", saved_projects), ("projects_loading", saved_loading), ("summaries_pending", saved_pending)] {
-        runtime.borrow_mut().component_state.set(&state_path, field, value).map_err(error)?;
+    assert_eq!(
+        runtime.borrow().tasks.active_count(),
+        tasks_refreshing,
+        "reopening during refresh must reuse the pending scan"
+    );
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "summaries_pending", UiValue::Bool(false))
+        .map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "projects_loading", UiValue::Bool(true))
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &refresh, UiValue::Null)
+        .map_err(error)?;
+    assert_eq!(
+        runtime.borrow().tasks.active_count(),
+        tasks_refreshing,
+        "initial project loading must not overlap a timer scan"
+    );
+    for (field, value) in [
+        ("projects", saved_projects),
+        ("projects_loading", saved_loading),
+        ("summaries_pending", saved_pending),
+    ] {
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, field, value)
+            .map_err(error)?;
     }
-    let _ = life.invoke_callback_transactional(&engine, &cache_projects, get("projects")).map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &cache_projects, get("projects"))
+        .map_err(error)?;
     // The same registration page supports direct models, without returning saved keys.
     let original_agents = get("acp_agents");
     let original_acp = get("selected_acp");
@@ -239,69 +412,165 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         "ok":true,"acp_agents":[],"selected_acp":"Xiaoli","selected_model":"Local model",
         "direct_models":[{"protocol":"openai_chat","name":"Local model","base_url":"http://localhost:8000/v1","model":"test-model","has_api_key":true,"max_tokens":4096}]
     }));
-    let callback = engine.callback(&compiled, "acp_settings_saved").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &callback, saved).map_err(error)?;
+    let callback = engine
+        .callback(&compiled, "acp_settings_saved")
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &callback, saved)
+        .map_err(error)?;
     assert_eq!(get("selected_model"), UiValue::String("Local model".into()));
-    runtime.borrow_mut().component_state.set(&state_path, "acp_page_open", UiValue::Bool(true)).map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "acp_page_open", UiValue::Bool(true))
+        .map_err(error)?;
     let edit_model = engine.callback(&compiled, "model_edit").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &edit_model, UiValue::String("Local model".into())).map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &edit_model, UiValue::String("Local model".into()))
+        .map_err(error)?;
     let tree = life.render(&mut engine).map_err(error)?;
-    assert!(find_node(tree,"model-base-url").is_some());
-    assert!(find_node(tree,"model-api-key").is_some());
-    assert_eq!(get("model_id"),UiValue::String("test-model".into()));
-    assert_eq!(get("model_protocol"),UiValue::String("openai_chat".into()));
-    assert_eq!(get("model_api_key"),UiValue::String(String::new()));
-    let key_change = engine.callback(&compiled, "model_api_key_change").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &key_change, UiValue::String("unsaved-key".into())).map_err(error)?;
-    let close = engine.callback(&compiled, "acp_page_close").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &close, UiValue::Null).map_err(error)?;
-    assert_eq!(get("model_api_key"),UiValue::String(String::new()));
-    for (field,value) in [("acp_agents",original_agents),("selected_acp",original_acp),("direct_models",original_models),("selected_model",original_model),("registration_type",UiValue::String("acp".into())),("acp_new_name",UiValue::String(String::new()))] {
-        runtime.borrow_mut().component_state.set(&state_path,field,value).map_err(error)?;
+    assert!(find_node(tree, "model-base-url").is_some());
+    assert!(find_node(tree, "model-api-key").is_some());
+    assert_eq!(get("model_id"), UiValue::String("test-model".into()));
+    assert_eq!(get("model_protocol"), UiValue::String("openai_chat".into()));
+    assert_eq!(get("model_api_key"), UiValue::String(String::new()));
+    let key_change = engine
+        .callback(&compiled, "model_api_key_change")
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &key_change, UiValue::String("unsaved-key".into()))
+        .map_err(error)?;
+    let close = engine
+        .callback(&compiled, "acp_page_close")
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &close, UiValue::Null)
+        .map_err(error)?;
+    assert_eq!(get("model_api_key"), UiValue::String(String::new()));
+    for (field, value) in [
+        ("acp_agents", original_agents),
+        ("selected_acp", original_acp),
+        ("direct_models", original_models),
+        ("selected_model", original_model),
+        ("registration_type", UiValue::String("acp".into())),
+        ("acp_new_name", UiValue::String(String::new())),
+    ] {
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, field, value)
+            .map_err(error)?;
     }
     // Keep-awake controls are independent of Git busy state, and status updates
     // must preserve the user's opt-in while showing active tasks and errors.
     assert_eq!(get("awake_enabled"), UiValue::Bool(false));
     let previous_busy = get("busy");
-    runtime.borrow_mut().component_state.set(&state_path, "busy", UiValue::Bool(true)).map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "busy", UiValue::Bool(true))
+        .map_err(error)?;
     let toggle = engine.callback(&compiled, "awake_toggle").map_err(error)?;
     for enabled in [true, false] {
-        let _ = life.invoke_callback_transactional(&engine, &toggle, UiValue::Null).map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &toggle, UiValue::Null)
+            .map_err(error)?;
         assert_eq!(get("awake_enabled"), UiValue::Bool(enabled));
         assert_eq!(get("busy"), UiValue::Bool(true));
         life.render(&mut engine).map_err(error)?;
     }
-    runtime.borrow_mut().component_state.set(&state_path, "busy", previous_busy).map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "busy", previous_busy)
+        .map_err(error)?;
     let awake_update = engine.callback(&compiled, "awake_update").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &awake_update, UiValue::Map(BTreeMap::from([
-        ("enabled".into(), UiValue::Bool(true)),
-        ("active".into(), UiValue::Bool(true)),
-        ("agents".into(), UiValue::Array([("codex:a", "Codex", "修复登录"), ("herdr:b", "opencode", "")].into_iter().map(|(id, name, title)| UiValue::Map(BTreeMap::from([
-            ("id".into(), UiValue::String(id.into())), ("name".into(), UiValue::String(name.into())), ("title".into(), UiValue::String(title.into())),
-            ("project".into(), UiValue::String("/same-project".into())), ("source".into(), UiValue::String("Local".into())),
-        ]))).collect())),
-        ("error".into(), UiValue::String("Agent status unavailable".into())),
-    ]))).map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(
+            &engine,
+            &awake_update,
+            UiValue::Map(BTreeMap::from([
+                ("enabled".into(), UiValue::Bool(true)),
+                ("active".into(), UiValue::Bool(true)),
+                (
+                    "agents".into(),
+                    UiValue::Array(
+                        [
+                            ("codex:a", "Codex", "修复登录"),
+                            ("herdr:b", "opencode", ""),
+                        ]
+                        .into_iter()
+                        .map(|(id, name, title)| {
+                            UiValue::Map(BTreeMap::from([
+                                ("id".into(), UiValue::String(id.into())),
+                                ("name".into(), UiValue::String(name.into())),
+                                ("title".into(), UiValue::String(title.into())),
+                                ("project".into(), UiValue::String("/same-project".into())),
+                                ("source".into(), UiValue::String("Local".into())),
+                            ]))
+                        })
+                        .collect(),
+                    ),
+                ),
+                (
+                    "error".into(),
+                    UiValue::String("Agent status unavailable".into()),
+                ),
+            ])),
+        )
+        .map_err(error)?;
     assert_eq!(get("awake_active"), UiValue::Bool(true));
     assert!(matches!(get("awake_agents"), UiValue::Array(agents) if agents.len()==2));
-    let open = engine.callback(&compiled, "awake_open_changed").map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &open, UiValue::Bool(true)).map_err(error)?;
-    assert_eq!(get("awake_enabled"), UiValue::Bool(true), "opening the list must not toggle prevention");
-    let tree=life.render(&mut engine).map_err(error)?;
-    assert!(matches!(node_with_key(tree, "working-agent-count").map(UiNode::kind), Some(UiNodeKind::Text{text}) if text.as_str()=="2"));
-    for id in ["codex:a", "herdr:b"] {assert!(node_with_key(tree, &format!("working-agent-{id}")).is_some());}
+    let open = engine
+        .callback(&compiled, "awake_open_changed")
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &open, UiValue::Bool(true))
+        .map_err(error)?;
+    assert_eq!(
+        get("awake_enabled"),
+        UiValue::Bool(true),
+        "opening the list must not toggle prevention"
+    );
+    let tree = life.render(&mut engine).map_err(error)?;
+    assert!(
+        matches!(node_with_key(tree, "working-agent-count").map(UiNode::kind), Some(UiNodeKind::Text{text}) if text.as_str()=="2")
+    );
+    for id in ["codex:a", "herdr:b"] {
+        assert!(node_with_key(tree, &format!("working-agent-{id}")).is_some());
+    }
     assert_eq!(text_occurrences(tree, "opencode"), 1);
-    assert_eq!(text_occurrences(tree, "OpenCode"), 0, "a missing task title must stay blank instead of repeating the executable name");
+    assert_eq!(
+        text_occurrences(tree, "OpenCode"),
+        0,
+        "a missing task title must stay blank instead of repeating the executable name"
+    );
     assert_eq!(text_occurrences(tree, "修复登录"), 1);
-    let list=node_with_key(tree,"awake-agent-list").unwrap();
-    for label in ["Agent","标题","路径"] {assert_eq!(text_occurrences(list,label),2,"each agent must retain all three labeled fields");}
+    let list = node_with_key(tree, "awake-agent-list").unwrap();
+    for label in ["Agent", "标题", "路径"] {
+        assert_eq!(
+            text_occurrences(list, label),
+            2,
+            "each agent must retain all three labeled fields"
+        );
+    }
     // The diff toolbar may legitimately contain "Local"; inspect only the agent list.
-    assert_eq!(text_occurrences(list, "Local"), 0, "source labels must not appear in the agent list");
+    assert_eq!(
+        text_occurrences(list, "Local"),
+        0,
+        "source labels must not appear in the agent list"
+    );
     assert_eq!(text_occurrences(tree, "/same-project"), 2);
-    assert!(matches!(get("awake_detail"), UiValue::String(detail) if detail.contains("Agent status unavailable")));
+    assert!(
+        matches!(get("awake_detail"), UiValue::String(detail) if detail.contains("Agent status unavailable"))
+    );
     life.render(&mut engine).map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &toggle, UiValue::Null).map_err(error)?;
-    let _ = life.invoke_callback_transactional(&engine, &open, UiValue::Bool(false)).map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &toggle, UiValue::Null)
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &open, UiValue::Bool(false))
+        .map_err(error)?;
     if let UiValue::Map(doc) = get("doc") {
         if let Some(UiValue::Map(images)) = doc.get("images") {
             for side in ["left", "right"] {
@@ -328,51 +597,101 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
                 let tree = life.render(&mut engine).map_err(error)?;
                 assert!(node_with_key(tree, &image_key).is_some());
                 assert_eq!(text_occurrences(tree, "Show Source"), 1);
-                let toggle = engine.callback(&compiled, "toggle_image_source").map_err(error)?;
+                let toggle = engine
+                    .callback(&compiled, "toggle_image_source")
+                    .map_err(error)?;
                 let source_key = UiValue::String(format!("work:{path}"));
-                let _ = life.invoke_callback_transactional(&engine, &toggle, source_key.clone())
+                let _ = life
+                    .invoke_callback_transactional(&engine, &toggle, source_key.clone())
                     .map_err(error)?;
                 let tree = life.render(&mut engine).map_err(error)?;
                 assert!(node_with_key(tree, &image_key).is_none());
                 assert_eq!(text_occurrences(tree, "Show Preview"), 1);
-                let _ = life.invoke_callback_transactional(&engine, &toggle, source_key)
+                let _ = life
+                    .invoke_callback_transactional(&engine, &toggle, source_key)
                     .map_err(error)?;
-                assert!(node_with_key(life.render(&mut engine).map_err(error)?, &image_key).is_some());
+                assert!(
+                    node_with_key(life.render(&mut engine).map_err(error)?, &image_key).is_some()
+                );
             }
             if let Some(UiValue::Map(right)) = images.get("right")
                 && let Some(UiValue::Map(wiring)) = right.get("wiring")
             {
-                let UiValue::String(path) = &doc["path"] else { unreachable!() };
-                let UiValue::Array(nets) = &wiring["nets"] else { unreachable!() };
+                let UiValue::String(path) = &doc["path"] else {
+                    unreachable!()
+                };
+                let UiValue::Array(nets) = &wiring["nets"] else {
+                    unreachable!()
+                };
                 let canvas_key = format!("image-right-{path}-wires");
                 let tree = life.render(&mut engine).map_err(error)?;
                 let canvas = node_with_key(tree, &canvas_key).ok_or("Missing wiring canvas")?;
-                let UiNodeKind::Canvas { scene } = canvas.kind() else { unreachable!() };
+                let UiNodeKind::Canvas { scene } = canvas.kind() else {
+                    unreachable!()
+                };
                 let hit_commands = scene.commands().len();
                 assert_eq!(hit_commands, nets.len() * 2);
-                let click = canvas.handler("pointer_up").and_then(UiEventHandler::as_script).unwrap().clone();
+                let click = canvas
+                    .handler("pointer_up")
+                    .and_then(UiEventHandler::as_script)
+                    .unwrap()
+                    .clone();
                 let mut last_click = UiValue::Null;
                 for net in nets.iter().take(2) {
-                    let UiValue::Map(net) = net else { unreachable!() };
-                    let UiValue::String(id) = &net["id"] else { unreachable!() };
-                    let UiValue::Array(endpoints) = &net["endpoints"] else { unreachable!() };
-                    let payload = crate::bridge::to_ui(serde_json::json!({"button":"left","canvas_key":format!("{id}:center")}));
-                    let _ = life.invoke_callback_transactional(&engine, &click, payload.clone()).map_err(error)?;
+                    let UiValue::Map(net) = net else {
+                        unreachable!()
+                    };
+                    let UiValue::String(id) = &net["id"] else {
+                        unreachable!()
+                    };
+                    let UiValue::Array(endpoints) = &net["endpoints"] else {
+                        unreachable!()
+                    };
+                    let payload = crate::bridge::to_ui(
+                        serde_json::json!({"button":"left","canvas_key":format!("{id}:center")}),
+                    );
+                    let _ = life
+                        .invoke_callback_transactional(&engine, &click, payload.clone())
+                        .map_err(error)?;
                     last_click = payload;
-                    let UiValue::Map(selected) = get("wire_selection") else { unreachable!() };
+                    let UiValue::Map(selected) = get("wire_selection") else {
+                        unreachable!()
+                    };
                     assert_eq!(selected["id"], UiValue::String(id.clone()));
                     let tree = life.render(&mut engine).map_err(error)?;
-                    let UiNodeKind::Canvas { scene } = node_with_key(tree, &canvas_key).unwrap().kind() else { unreachable!() };
-                    assert_eq!(scene.commands().len(), hit_commands + 1 + 2 * endpoints.len());
-                    let flash_end = engine.callback(&compiled, "wiring_end_flash").map_err(error)?;
-                    let _ = life.invoke_callback_transactional(&engine, &flash_end, selected["flash"].clone()).map_err(error)?;
+                    let UiNodeKind::Canvas { scene } =
+                        node_with_key(tree, &canvas_key).unwrap().kind()
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        scene.commands().len(),
+                        hit_commands + 1 + 2 * endpoints.len()
+                    );
+                    let flash_end = engine
+                        .callback(&compiled, "wiring_end_flash")
+                        .map_err(error)?;
+                    let _ = life
+                        .invoke_callback_transactional(
+                            &engine,
+                            &flash_end,
+                            selected["flash"].clone(),
+                        )
+                        .map_err(error)?;
                 }
-                let blank = crate::bridge::to_ui(serde_json::json!({"button":"left","canvas_key":null}));
-                let _ = life.invoke_callback_transactional(&engine, &click, blank).map_err(error)?;
+                let blank =
+                    crate::bridge::to_ui(serde_json::json!({"button":"left","canvas_key":null}));
+                let _ = life
+                    .invoke_callback_transactional(&engine, &click, blank)
+                    .map_err(error)?;
                 assert_eq!(get("wire_selection"), UiValue::Null);
-                let _ = life.invoke_callback_transactional(&engine, &click, last_click).map_err(error)?;
+                let _ = life
+                    .invoke_callback_transactional(&engine, &click, last_click)
+                    .map_err(error)?;
                 let escape = engine.callback(&compiled, "escape_action").map_err(error)?;
-                let _ = life.invoke_callback_transactional(&engine, &escape, UiValue::Null).map_err(error)?;
+                let _ = life
+                    .invoke_callback_transactional(&engine, &escape, UiValue::Null)
+                    .map_err(error)?;
                 assert_eq!(get("wire_selection"), UiValue::Null);
                 eprintln!("SVG wiring preview checked: {} nets", nets.len());
             }
@@ -650,15 +969,22 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         assert_eq!(get("snapshot"), snapshot);
         // AI commits keep write actions locked while file reads complete independently.
         for field in ["busy", "ai_running"] {
-            runtime.borrow_mut().component_state
-                .set(&state_path, field, UiValue::Bool(true)).map_err(error)?;
+            runtime
+                .borrow_mut()
+                .component_state
+                .set(&state_path, field, UiValue::Bool(true))
+                .map_err(error)?;
         }
         call(&engine, &mut life, "set_tab", UiValue::String(tab.into()))?;
         assert_eq!(get("selecting"), UiValue::Bool(true));
         assert_eq!(get("selection_id"), UiValue::Integer(3));
         call(&engine, &mut life, "selected", reply(3))?;
         assert_eq!(get("selecting"), UiValue::Bool(false));
-        assert_eq!(get("busy"), UiValue::Bool(true), "diff reads must not unlock writes");
+        assert_eq!(
+            get("busy"),
+            UiValue::Bool(true),
+            "diff reads must not unlock writes"
+        );
         assert_eq!(get("ai_running"), UiValue::Bool(true));
         call(&engine, &mut life, "stage", UiValue::Null)?;
         assert_eq!(get("busy"), UiValue::Bool(true));
@@ -666,7 +992,10 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         call(&engine, &mut life, "set_tab", UiValue::String(tab.into()))?;
         let completion = UiValue::Map(BTreeMap::from([
             ("ok".into(), UiValue::Bool(true)),
-            ("message".into(), UiValue::String("AI commit completed".into())),
+            (
+                "message".into(),
+                UiValue::String("AI commit completed".into()),
+            ),
             ("snapshot".into(), snapshot.clone()),
             ("document".into(), UiValue::Map(doc.clone())),
         ]));
@@ -963,65 +1292,150 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
     // Commit text belongs to the staged selection, not the currently previewed file.
     // Drive real lifecycle callbacks so automatic refresh and project-session restore
     // exercise the same invalidation path as interactive staging.
-    let invoke = |engine: &RuntimeEngine, life: &mut ScriptLifecycle, name: &str, payload: UiValue| -> Result<(), String> {
+    let invoke = |engine: &RuntimeEngine,
+                  life: &mut ScriptLifecycle,
+                  name: &str,
+                  payload: UiValue|
+     -> Result<(), String> {
         let callback = engine.callback(&compiled, name).map_err(error)?;
-        let _ = life.invoke_callback_transactional(&engine, &callback, payload).map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &callback, payload)
+            .map_err(error)?;
         Ok(())
     };
-    let file = |path: &str, index: &str, work: &str| serde_json::json!({
-        "path":path,"old_path":"","index":index,"work":work,"conflict":false
-    });
-    let selection_snapshot = |root: &str, files: Vec<serde_json::Value>| serde_json::json!({
-        "root":root,"branch":"main","upstream":"","ahead":0,"behind":0,
-        "merging":false,"files":files
-    });
+    let file = |path: &str, index: &str, work: &str| {
+        serde_json::json!({
+            "path":path,"old_path":"","index":index,"work":work,"conflict":false
+        })
+    };
+    let selection_snapshot = |root: &str, files: Vec<serde_json::Value>| {
+        serde_json::json!({
+            "root":root,"branch":"main","upstream":"","ahead":0,"behind":0,
+            "merging":false,"files":files
+        })
+    };
     let selection_reply = |snapshot: serde_json::Value, generated: Option<&str>| {
         let mut reply = serde_json::json!({"ok":true,"message":"Selection check","snapshot":snapshot,"document":null});
-        if let Some(message) = generated { reply["commit_message"] = message.into(); }
+        if let Some(message) = generated {
+            reply["commit_message"] = message.into();
+        }
         crate::bridge::to_ui(reply)
     };
     let staged = file("a.rs", "M", " ");
     let unstaged = file("b.rs", " ", "M");
     let root = "/alloy-test/commit-selection";
     let original = selection_snapshot(root, vec![staged.clone(), unstaged.clone()]);
-    invoke(&engine, &mut life, "loaded", selection_reply(original.clone(), Some("previous generated message")))?;
+    invoke(
+        &engine,
+        &mut life,
+        "loaded",
+        selection_reply(original.clone(), Some("previous generated message")),
+    )?;
     for files in [
         vec![staged.clone(), unstaged.clone()],
         vec![unstaged.clone(), staged.clone()],
         vec![staged.clone(), unstaged.clone(), file("new.rs", "?", "?")],
     ] {
-        invoke(&engine, &mut life, "loaded", selection_reply(selection_snapshot(root, files), None))?;
-        assert_eq!(get("commit"), UiValue::String("previous generated message".into()), "unchanged staging must retain the message");
+        invoke(
+            &engine,
+            &mut life,
+            "loaded",
+            selection_reply(selection_snapshot(root, files), None),
+        )?;
+        assert_eq!(
+            get("commit"),
+            UiValue::String("previous generated message".into()),
+            "unchanged staging must retain the message"
+        );
     }
     let changed = selection_snapshot(root, vec![staged.clone(), file("b.rs", "M", " ")]);
-    invoke(&engine, &mut life, "loaded", selection_reply(changed.clone(), None))?;
-    assert_eq!(get("commit"), UiValue::String(String::new()), "external staging change must clear stale text");
-    invoke(&engine, &mut life, "loaded", selection_reply(original.clone(), Some("new generated message")))?;
-    assert_eq!(get("commit"), UiValue::String("new generated message".into()), "a new generation overrides invalidation in its own result");
+    invoke(
+        &engine,
+        &mut life,
+        "loaded",
+        selection_reply(changed.clone(), None),
+    )?;
+    assert_eq!(
+        get("commit"),
+        UiValue::String(String::new()),
+        "external staging change must clear stale text"
+    );
+    invoke(
+        &engine,
+        &mut life,
+        "loaded",
+        selection_reply(original.clone(), Some("new generated message")),
+    )?;
+    assert_eq!(
+        get("commit"),
+        UiValue::String("new generated message".into()),
+        "a new generation overrides invalidation in its own result"
+    );
     let partial = selection_snapshot(root, vec![file("a.rs", "M", "M"), unstaged.clone()]);
     invoke(&engine, &mut life, "loaded", selection_reply(partial, None))?;
-    assert_eq!(get("commit"), UiValue::String(String::new()), "full to partial inclusion must clear stale text");
+    assert_eq!(
+        get("commit"),
+        UiValue::String(String::new()),
+        "full to partial inclusion must clear stale text"
+    );
     for (action, payload) in [
         ("toggle_include", UiValue::String("a.rs".into())),
-        ("toggle_group", UiValue::Array(vec![UiValue::String("a.rs".into())])),
+        (
+            "toggle_group",
+            UiValue::Array(vec![UiValue::String("a.rs".into())]),
+        ),
         ("stage", UiValue::Null),
         ("unstage", UiValue::Null),
     ] {
-        invoke(&engine, &mut life, "loaded", selection_reply(original.clone(), Some("stale message")))?;
+        invoke(
+            &engine,
+            &mut life,
+            "loaded",
+            selection_reply(original.clone(), Some("stale message")),
+        )?;
         invoke(&engine, &mut life, action, payload)?;
-        assert_eq!(get("commit"), UiValue::String(String::new()), "{action} must clear text before Git responds");
+        assert_eq!(
+            get("commit"),
+            UiValue::String(String::new()),
+            "{action} must clear text before Git responds"
+        );
         assert_eq!(get("busy"), UiValue::Bool(true));
-        invoke(&engine, &mut life, "failed", UiValue::String("simulated staging completion".into()))?;
+        invoke(
+            &engine,
+            &mut life,
+            "failed",
+            UiValue::String("simulated staging completion".into()),
+        )?;
     }
-    invoke(&engine, &mut life, "loaded", selection_reply(original.clone(), Some("project A message")))?;
+    invoke(
+        &engine,
+        &mut life,
+        "loaded",
+        selection_reply(original.clone(), Some("project A message")),
+    )?;
     let other = selection_snapshot("/alloy-test/commit-selection-other", vec![staged]);
     invoke(&engine, &mut life, "loaded", selection_reply(other, None))?;
     invoke(&engine, &mut life, "loaded", selection_reply(changed, None))?;
-    assert_eq!(get("commit"), UiValue::String(String::new()), "project restore must reject a message for an older selection");
+    assert_eq!(
+        get("commit"),
+        UiValue::String(String::new()),
+        "project restore must reject a message for an older selection"
+    );
     let tree = life.render(&mut engine).map_err(error)?;
-    for (key, handler) in [("ai-commit", "ai_commit"), ("ai-commit-push", "ai_commit_push"), ("ai-commit-tag", "ai_commit_tag")] {
+    for (key, handler) in [
+        ("ai-commit", "ai_commit"),
+        ("ai-commit-push", "ai_commit_push"),
+        ("ai-commit-tag", "ai_commit_tag"),
+    ] {
         let button = node_with_key(tree, key).expect("all three commit buttons must be visible");
-        assert_eq!(button.handler("click").and_then(UiEventHandler::as_script).unwrap().name(), handler);
+        assert_eq!(
+            button
+                .handler("click")
+                .and_then(UiEventHandler::as_script)
+                .unwrap()
+                .name(),
+            handler
+        );
     }
     let actions = node_with_key(tree, "commit-actions").unwrap();
     for label in ["Commit", "Commit and Push", "Commit, Push & Tag"] {
@@ -1032,69 +1446,152 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
     let saved_doc = get("doc");
     let saved_draft = get("draft");
     let saved_audio = get("audio_status");
-    let audio = serde_json::json!({"asset":"audio-ui-fixture","bytes":4096,"format":"MP3","error":""});
-    for (left, right, expected_controls) in [(serde_json::Value::Null, audio.clone(), 1), (audio.clone(), audio.clone(), 2), (audio.clone(), serde_json::Value::Null, 1)] {
+    let audio =
+        serde_json::json!({"asset":"audio-ui-fixture","bytes":4096,"format":"MP3","error":""});
+    for (left, right, expected_controls) in [
+        (serde_json::Value::Null, audio.clone(), 1),
+        (audio.clone(), audio.clone(), 2),
+        (audio.clone(), serde_json::Value::Null, 1),
+    ] {
         let doc = serde_json::json!({"path":"sample.mp3","added":false,"images":null,"audio":{"left":left,"right":right},"left":"","right":"","base":"","ours":"","theirs":"","exists":true,"editable":false,"note":"","conflict":false,"staged":false,"hunks":[],"index_source":null,"staged_hunks":null});
-        runtime.borrow_mut().component_state.set(&state_path,"doc",crate::bridge::to_ui(doc)).map_err(error)?;
-        runtime.borrow_mut().component_state.set(&state_path,"draft",UiValue::String(String::new())).map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "doc", crate::bridge::to_ui(doc))
+            .map_err(error)?;
+        runtime
+            .borrow_mut()
+            .component_state
+            .set(&state_path, "draft", UiValue::String(String::new()))
+            .map_err(error)?;
         let tree = life.render(&mut engine).map_err(error)?;
-        assert_eq!(text_occurrences(tree,"Audio preview"),1);
-        assert_eq!(text_occurrences(tree,"Play"),expected_controls);
-        assert_eq!(text_occurrences(tree,"Restart"),expected_controls);
+        assert_eq!(text_occurrences(tree, "Audio preview"), 1);
+        assert_eq!(text_occurrences(tree, "Play"), expected_controls);
+        assert_eq!(text_occurrences(tree, "Restart"), expected_controls);
     }
     for playing in [true, false] {
         runtime.borrow_mut().component_state.set(&state_path,"audio_status",crate::bridge::to_ui(serde_json::json!({"asset":"audio-ui-fixture","playing":playing,"position":65.0,"duration":125.0}))).map_err(error)?;
-        let tree=life.render(&mut engine).map_err(error)?;
-        assert_eq!(text_occurrences(tree,if playing {"Pause"} else {"Play"}),1);
-        assert_eq!(text_occurrences(tree,"1:05 / 2:05"),1);
+        let tree = life.render(&mut engine).map_err(error)?;
+        assert_eq!(
+            text_occurrences(tree, if playing { "Pause" } else { "Play" }),
+            1
+        );
+        assert_eq!(text_occurrences(tree, "1:05 / 2:05"), 1);
     }
-    runtime.borrow_mut().component_state.set(&state_path,"audio_status",saved_audio).map_err(error)?;
-    runtime.borrow_mut().component_state.set(&state_path,"doc",saved_doc).map_err(error)?;
-    runtime.borrow_mut().component_state.set(&state_path,"draft",saved_draft).map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "audio_status", saved_audio)
+        .map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "doc", saved_doc)
+        .map_err(error)?;
+    runtime
+        .borrow_mut()
+        .component_state
+        .set(&state_path, "draft", saved_draft)
+        .map_err(error)?;
     if exercise_large_project {
         // Cover the reported 177-file workspace and the virtualization boundary.
         // Exercise the realized filename's click handler, not just its data.
         for count in [40, 41, 100, 177, 200, 201] {
-            let snapshot = selection_snapshot("/alloy-test/medium", (0..count)
-                .map(|i| file(&format!("src/file-{i}.rs"), "M", " ")).collect());
-            invoke(&engine, &mut life, "loaded", selection_reply(snapshot, None))?;
+            let snapshot = selection_snapshot(
+                "/alloy-test/medium",
+                (0..count)
+                    .map(|i| file(&format!("src/file-{i}.rs"), "M", " "))
+                    .collect(),
+            );
+            invoke(
+                &engine,
+                &mut life,
+                "loaded",
+                selection_reply(snapshot, None),
+            )?;
             let started = std::time::Instant::now();
             let tree = life.render(&mut engine).map_err(error)?;
             if count == 40 {
-                assert!(!matches!(node_with_key(tree, "file-list").unwrap().kind(), UiNodeKind::VirtualCollection {..}));
+                assert!(!matches!(
+                    node_with_key(tree, "file-list").unwrap().kind(),
+                    UiNodeKind::VirtualCollection { .. }
+                ));
                 assert_eq!(get("large_file_rows"), UiValue::Null);
                 continue;
             }
             let spec = match node_with_key(tree, "file-list").unwrap().kind() {
-                UiNodeKind::VirtualCollection {spec} => spec,
+                UiNodeKind::VirtualCollection { spec } => spec,
                 _ => panic!("{count}-file repositories must virtualize their changed files"),
             };
             let id = spec.id.clone();
             assert!(spec.realized.len() < count);
             runtime.borrow().virtual_requests.request(id, [count]);
             life.realize_virtual_requests(&mut engine).map_err(error)?;
-            let rows = match node_with_key(life.root().unwrap(), "file-list").unwrap().kind() {
-                UiNodeKind::VirtualCollection {spec} => &spec.realized,
+            let rows = match node_with_key(life.root().unwrap(), "file-list")
+                .unwrap()
+                .kind()
+            {
+                UiNodeKind::VirtualCollection { spec } => &spec.realized,
                 _ => unreachable!(),
             };
             let path = format!("src/file-{}.rs", count - 1);
-            let label = node_with_key(rows.get(&count).unwrap(), &format!("file-label-{path}")).unwrap();
-            let callback = label.handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-            let _ = life.invoke_callback_transactional(&engine, &callback, UiValue::String(path.clone())).map_err(error)?;
+            let label =
+                node_with_key(rows.get(&count).unwrap(), &format!("file-label-{path}")).unwrap();
+            let callback = label
+                .handler("click")
+                .and_then(UiEventHandler::as_script)
+                .unwrap()
+                .clone();
+            let _ = life
+                .invoke_callback_transactional(&engine, &callback, UiValue::String(path.clone()))
+                .map_err(error)?;
             assert_eq!(get("pending_path"), UiValue::String(path));
             assert_eq!(get("selecting"), UiValue::Bool(true));
-            eprintln!("{count}-file render, distant row and click: {:?}", started.elapsed());
-            invoke(&engine, &mut life, "filter_change", UiValue::String("absent".into()))?;
+            eprintln!(
+                "{count}-file render, distant row and click: {:?}",
+                started.elapsed()
+            );
+            invoke(
+                &engine,
+                &mut life,
+                "filter_change",
+                UiValue::String("absent".into()),
+            )?;
             life.render(&mut engine).map_err(error)?;
-            invoke(&engine, &mut life, "filter_change", UiValue::String(format!("file-{}.rs", count - 1)))?;
+            invoke(
+                &engine,
+                &mut life,
+                "filter_change",
+                UiValue::String(format!("file-{}.rs", count - 1)),
+            )?;
             assert!(matches!(get("large_file_rows"), UiValue::Array(rows) if rows.len() == 2));
             life.render(&mut engine).map_err(error)?;
-            invoke(&engine, &mut life, "collapse_group", UiValue::String("Changes".into()))?;
+            invoke(
+                &engine,
+                &mut life,
+                "collapse_group",
+                UiValue::String("Changes".into()),
+            )?;
             assert!(matches!(get("large_file_rows"), UiValue::Array(rows) if rows.len() == 1));
             life.render(&mut engine).map_err(error)?;
-            invoke(&engine, &mut life, "selection_failed", UiValue::String("Simulated read completion".into()))?;
-            invoke(&engine, &mut life, "filter_change", UiValue::String(String::new()))?;
-            invoke(&engine, &mut life, "collapse_group", UiValue::String("Changes".into()))?;
+            invoke(
+                &engine,
+                &mut life,
+                "selection_failed",
+                UiValue::String("Simulated read completion".into()),
+            )?;
+            invoke(
+                &engine,
+                &mut life,
+                "filter_change",
+                UiValue::String(String::new()),
+            )?;
+            invoke(
+                &engine,
+                &mut life,
+                "collapse_group",
+                UiValue::String("Changes".into()),
+            )?;
         }
         // Repaint between press/release must not discard a project choice. Use
         // the actual row binding, then complete a large repository transition.
@@ -1103,45 +1600,107 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
             "files":9868,"added":9868,"modified":0,"deleted":0,"staged":0,
             "conflicts":0,"ahead":0,"behind":0,"error":""
         }]}));
-        invoke(&engine, &mut life,"projects_loaded",projects)?;
-        invoke(&engine, &mut life,"projects_toggle",UiValue::Bool(true))?;
-        let tree=life.render(&mut engine).map_err(error)?;
-        let pointer=node_with_key(tree,"project-/alloy-test/large").unwrap()
-            .handler("pointer_up").and_then(UiEventHandler::as_script).unwrap().clone();
-        let pointer_event=|button| crate::bridge::to_ui(serde_json::json!({"button":button,"click_count":1}));
-        let _=life.invoke_callback_transactional(&engine,&pointer,pointer_event("right")).map_err(error)?;
-        assert_eq!(get("projects_open"),UiValue::Bool(true));
+        invoke(&engine, &mut life, "projects_loaded", projects)?;
+        invoke(&engine, &mut life, "projects_toggle", UiValue::Bool(true))?;
+        let tree = life.render(&mut engine).map_err(error)?;
+        let pointer = node_with_key(tree, "project-/alloy-test/large")
+            .unwrap()
+            .handler("pointer_up")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let pointer_event =
+            |button| crate::bridge::to_ui(serde_json::json!({"button":button,"click_count":1}));
+        let _ = life
+            .invoke_callback_transactional(&engine, &pointer, pointer_event("right"))
+            .map_err(error)?;
+        assert_eq!(get("projects_open"), UiValue::Bool(true));
         life.render(&mut engine).map_err(error)?;
-        let _=life.invoke_callback_transactional(&engine,&pointer,pointer_event("left")).map_err(error)?;
-        assert_eq!(get("projects_open"),UiValue::Bool(false));
-        assert_eq!(get("busy"),UiValue::Bool(true));
-        let large=selection_snapshot("/alloy-test/large",(0..9868).map(|i|file(&format!("untracked/{i}.txt"),"?","?")).collect());
-        invoke(&engine, &mut life,"loaded",selection_reply(large,None))?;
-        assert_eq!(get("busy"),UiValue::Bool(false));
-        let started=std::time::Instant::now();
-        let tree=life.render(&mut engine).map_err(error)?;
-        let spec=match node_with_key(tree,"file-list").unwrap().kind() {
-            UiNodeKind::VirtualCollection {spec}=>spec,
-            _=>panic!("large repositories must virtualize their changed files")
+        let _ = life
+            .invoke_callback_transactional(&engine, &pointer, pointer_event("left"))
+            .map_err(error)?;
+        assert_eq!(get("projects_open"), UiValue::Bool(false));
+        assert_eq!(get("busy"), UiValue::Bool(true));
+        let large = selection_snapshot(
+            "/alloy-test/large",
+            (0..9868)
+                .map(|i| file(&format!("untracked/{i}.txt"), "?", "?"))
+                .collect(),
+        );
+        invoke(&engine, &mut life, "loaded", selection_reply(large, None))?;
+        assert_eq!(get("busy"), UiValue::Bool(false));
+        let started = std::time::Instant::now();
+        let tree = life.render(&mut engine).map_err(error)?;
+        let spec = match node_with_key(tree, "file-list").unwrap().kind() {
+            UiNodeKind::VirtualCollection { spec } => spec,
+            _ => panic!("large repositories must virtualize their changed files"),
         };
-        let id=spec.id.clone();
-        assert!(spec.realized.len()<100,"only visible rows should be built");
-        runtime.borrow().virtual_requests.request(id.clone(),[0,1,9867,9868]);
+        let id = spec.id.clone();
+        assert!(
+            spec.realized.len() < 100,
+            "only visible rows should be built"
+        );
+        runtime
+            .borrow()
+            .virtual_requests
+            .request(id.clone(), [0, 1, 9867, 9868]);
         life.realize_virtual_requests(&mut engine).map_err(error)?;
-        eprintln!("9,868-file project render and distant row realization: {:?}",started.elapsed());
-        let rows=match node_with_key(life.root().unwrap(),"file-list").unwrap().kind() {
-            UiNodeKind::VirtualCollection {spec}=>&spec.realized,
-            _=>unreachable!()
+        eprintln!(
+            "9,868-file project render and distant row realization: {:?}",
+            started.elapsed()
+        );
+        let rows = match node_with_key(life.root().unwrap(), "file-list")
+            .unwrap()
+            .kind()
+        {
+            UiNodeKind::VirtualCollection { spec } => &spec.realized,
+            _ => unreachable!(),
         };
-        for index in [0,1,9867,9868] {assert!(rows.contains_key(&index));}
-        invoke(&engine,&mut life,"filter_change",UiValue::String("9867.txt".into()))?;
-        assert!(matches!(get("large_file_rows"),UiValue::Array(rows) if rows.len()==2),"filtering must rebuild the virtual data");
-        invoke(&engine,&mut life,"collapse_group",UiValue::String("Unversioned Files".into()))?;
-        assert!(matches!(get("large_file_rows"),UiValue::Array(rows) if rows.len()==1),"folding must hide file rows");
-        invoke(&engine, &mut life,"project_choose",UiValue::String("/alloy-test/small".into()))?;
-        assert_eq!(get("busy"),UiValue::Bool(true),"large projects must allow another project switch");
-        invoke(&engine, &mut life,"failed",UiValue::String("Simulated open failure".into()))?;
-        assert_eq!(get("busy"),UiValue::Bool(false),"an open failure must permit retry");
+        for index in [0, 1, 9867, 9868] {
+            assert!(rows.contains_key(&index));
+        }
+        invoke(
+            &engine,
+            &mut life,
+            "filter_change",
+            UiValue::String("9867.txt".into()),
+        )?;
+        assert!(
+            matches!(get("large_file_rows"),UiValue::Array(rows) if rows.len()==2),
+            "filtering must rebuild the virtual data"
+        );
+        invoke(
+            &engine,
+            &mut life,
+            "collapse_group",
+            UiValue::String("Unversioned Files".into()),
+        )?;
+        assert!(
+            matches!(get("large_file_rows"),UiValue::Array(rows) if rows.len()==1),
+            "folding must hide file rows"
+        );
+        invoke(
+            &engine,
+            &mut life,
+            "project_choose",
+            UiValue::String("/alloy-test/small".into()),
+        )?;
+        assert_eq!(
+            get("busy"),
+            UiValue::Bool(true),
+            "large projects must allow another project switch"
+        );
+        invoke(
+            &engine,
+            &mut life,
+            "failed",
+            UiValue::String("Simulated open failure".into()),
+        )?;
+        assert_eq!(
+            get("busy"),
+            UiValue::Bool(false),
+            "an open failure must permit retry"
+        );
 
         let dir = tempfile::tempdir().map_err(error)?;
         alloy::git::run(dir.path(), &["init", "-b", "main"], None)?;
@@ -1165,41 +1724,60 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
                 "ok":true, "message":"Tree check", "snapshot":repo.snapshot()?, "document":null
             })),
         )?;
-        let wait_for_tree = |engine: &RuntimeEngine, life: &ScriptLifecycle| -> Result<(), String> {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let deliveries = runtime.borrow_mut().tasks.drain(life.generation());
-                for delivery in deliveries {
-                    if matches!(delivery.callback.name(), "tree_loaded" | "tree_failed" | "tree_preview_loaded" | "tree_preview_failed") {
-                        let _ = life.invoke_async_delivery(engine, delivery).map_err(error)?;
-                        return Ok(());
+        let wait_for_tree =
+            |engine: &RuntimeEngine, life: &ScriptLifecycle| -> Result<(), String> {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    let deliveries = runtime.borrow_mut().tasks.drain(life.generation());
+                    for delivery in deliveries {
+                        if matches!(
+                            delivery.callback.name(),
+                            "tree_loaded"
+                                | "tree_failed"
+                                | "tree_preview_loaded"
+                                | "tree_preview_failed"
+                        ) {
+                            let _ = life
+                                .invoke_async_delivery(engine, delivery)
+                                .map_err(error)?;
+                            return Ok(());
+                        }
                     }
+                    if std::time::Instant::now() >= deadline {
+                        return Err("Timed out reading the repository tree".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                if std::time::Instant::now() >= deadline {
-                    return Err("Timed out reading the repository tree".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
+            };
         let tree = life.render(&mut engine).map_err(error)?;
         let toggle = node_with_key(tree, "repository-tree")
-            .unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-        let _ = life.invoke_callback_transactional(&engine, &toggle, UiValue::Null).map_err(error)?;
+            .unwrap()
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let _ = life
+            .invoke_callback_transactional(&engine, &toggle, UiValue::Null)
+            .map_err(error)?;
         wait_for_tree(&engine, &life)?;
         let keys = |tree: &UiNode| {
-            let UiNodeKind::VirtualCollection { spec } = node_with_key(tree, "tree-list").unwrap().kind() else {
+            let UiNodeKind::VirtualCollection { spec } =
+                node_with_key(tree, "tree-list").unwrap().kind()
+            else {
                 panic!("repository tree must use a virtual list");
             };
             let VirtualCollectionData::Values(rows) = &spec.data else {
                 unreachable!();
             };
-            rows.iter().map(|row| match row {
-                UiValue::Map(fields) => match &fields["key"] {
-                    UiValue::String(key) => key.clone(),
+            rows.iter()
+                .map(|row| match row {
+                    UiValue::Map(fields) => match &fields["key"] {
+                        UiValue::String(key) => key.clone(),
+                        _ => unreachable!(),
+                    },
                     _ => unreachable!(),
-                },
-                _ => unreachable!(),
-            }).collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
         };
         let tree = life.render(&mut engine).map_err(error)?;
         let root_keys = keys(tree);
@@ -1207,29 +1785,57 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         assert!(root_keys.contains(&"tree-entry-README.md".into()));
         assert!(!root_keys.contains(&"tree-entry-.git".into()));
         let expand = node_with_key(tree, "tree-entry-src")
-            .unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
+            .unwrap()
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
         let folder = UiValue::String("src".into());
-        let _ = life.invoke_callback_transactional(&engine, &expand, folder.clone()).map_err(error)?;
+        let _ = life
+            .invoke_callback_transactional(&engine, &expand, folder.clone())
+            .map_err(error)?;
         wait_for_tree(&engine, &life)?;
         let tree = life.render(&mut engine).map_err(error)?;
         assert_eq!(keys(tree)[1], "tree-entry-src/main.rs");
-        let UiNodeKind::VirtualCollection { spec } = node_with_key(tree, "tree-list").unwrap().kind() else {
+        let UiNodeKind::VirtualCollection { spec } =
+            node_with_key(tree, "tree-list").unwrap().kind()
+        else {
             unreachable!();
         };
-        runtime.borrow().virtual_requests.request(spec.id.clone(), [1]);
+        runtime
+            .borrow()
+            .virtual_requests
+            .request(spec.id.clone(), [1]);
         life.realize_virtual_requests(&mut engine).map_err(error)?;
         let open_file = node_with_key(life.root().unwrap(), "tree-entry-src/main.rs")
-            .unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
-        let _ = life.invoke_callback_transactional(
-            &engine, &open_file, UiValue::String("src/main.rs".into())
-        ).map_err(error)?;
+            .unwrap()
+            .handler("click")
+            .and_then(UiEventHandler::as_script)
+            .unwrap()
+            .clone();
+        let _ = life
+            .invoke_callback_transactional(
+                &engine,
+                &open_file,
+                UiValue::String("src/main.rs".into()),
+            )
+            .map_err(error)?;
         wait_for_tree(&engine, &life)?;
         let UiValue::Map(preview) = get("tree_document") else {
-            panic!("Ignored working-tree file did not open: {:?}", get("tree_preview_error"));
+            panic!(
+                "Ignored working-tree file did not open: {:?}",
+                get("tree_preview_error")
+            );
         };
         assert_eq!(preview["right"], UiValue::String("fn main() {}\n".into()));
         assert_eq!(get("doc"), UiValue::Null);
-        assert!(node_with_key(life.render(&mut engine).map_err(error)?, "tree-file-preview").is_some());
+        assert!(
+            node_with_key(
+                life.render(&mut engine).map_err(error)?,
+                "tree-file-preview"
+            )
+            .is_some()
+        );
         invoke(&engine, &mut life, "tree_expand", folder)?;
         assert_eq!(keys(life.render(&mut engine).map_err(error)?), root_keys);
         invoke(&engine, &mut life, "refresh", UiValue::Null)?;
@@ -1257,32 +1863,50 @@ fn find_node<'a>(node: &'a UiNode, key: &str) -> Option<&'a UiNode> {
 }
 
 fn node_with_key<'a>(node: &'a UiNode, key: &str) -> Option<&'a UiNode> {
-    if node.key().is_some_and(|value| value.as_str()==key) {return Some(node);}
+    if node.key().is_some_and(|value| value.as_str() == key) {
+        return Some(node);
+    }
     match node.kind() {
-        UiNodeKind::Box{children} | UiNodeKind::Fragment{children} => children.iter().find_map(|child| node_with_key(child,key)),
-        UiNodeKind::Overlay{trigger,content,..} => node_with_key(trigger,key).or_else(|| node_with_key(content,key)),
-        UiNodeKind::Layer{content,..} => node_with_key(content,key),
-        UiNodeKind::VirtualCollection{spec} => spec.realized.values().find_map(|child| node_with_key(child,key)),
+        UiNodeKind::Box { children } | UiNodeKind::Fragment { children } => {
+            children.iter().find_map(|child| node_with_key(child, key))
+        }
+        UiNodeKind::Overlay {
+            trigger, content, ..
+        } => node_with_key(trigger, key).or_else(|| node_with_key(content, key)),
+        UiNodeKind::Layer { content, .. } => node_with_key(content, key),
+        UiNodeKind::VirtualCollection { spec } => spec
+            .realized
+            .values()
+            .find_map(|child| node_with_key(child, key)),
         _ => None,
     }
 }
 
 fn text_occurrences(node: &UiNode, value: &str) -> usize {
     match node.kind() {
-        UiNodeKind::Text{text} => usize::from(text.as_str()==value),
-        UiNodeKind::Box{children} | UiNodeKind::Fragment{children} => children.iter().map(|child| text_occurrences(child,value)).sum(),
-        UiNodeKind::Overlay{trigger,content,..} => text_occurrences(trigger,value)+text_occurrences(content,value),
-        UiNodeKind::Layer{content,..} => text_occurrences(content,value),
+        UiNodeKind::Text { text } => usize::from(text.as_str() == value),
+        UiNodeKind::Box { children } | UiNodeKind::Fragment { children } => children
+            .iter()
+            .map(|child| text_occurrences(child, value))
+            .sum(),
+        UiNodeKind::Overlay {
+            trigger, content, ..
+        } => text_occurrences(trigger, value) + text_occurrences(content, value),
+        UiNodeKind::Layer { content, .. } => text_occurrences(content, value),
         _ => 0,
     }
 }
 
 fn overlay_count(node: &UiNode) -> usize {
     match node.kind() {
-        UiNodeKind::Box { children } | UiNodeKind::Fragment { children } => children.iter().map(overlay_count).sum(),
-        UiNodeKind::Overlay { trigger, content, .. } => 1 + overlay_count(trigger) + overlay_count(content),
+        UiNodeKind::Box { children } | UiNodeKind::Fragment { children } => {
+            children.iter().map(overlay_count).sum()
+        }
+        UiNodeKind::Overlay {
+            trigger, content, ..
+        } => 1 + overlay_count(trigger) + overlay_count(content),
         UiNodeKind::Layer { content, .. } => overlay_count(content),
-        UiNodeKind::VirtualCollection {spec} => spec.realized.values().map(overlay_count).sum(),
+        UiNodeKind::VirtualCollection { spec } => spec.realized.values().map(overlay_count).sum(),
         _ => 0,
     }
 }

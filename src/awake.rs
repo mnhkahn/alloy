@@ -177,8 +177,11 @@ mod tests {
     #[test]
     fn counts_agents_in_one_project() {
         let agents = ["a", "b"].map(|id| Agent {
-            id: format!("codex:{id}"), name: "Codex".into(), title: format!("Task {id}"),
-            project: "/same-project".into(), source: "Codex".into(),
+            id: format!("codex:{id}"),
+            name: "Codex".into(),
+            title: format!("Task {id}"),
+            project: "/same-project".into(),
+            source: "Codex".into(),
         });
         assert_eq!(merge_agents(vec![], agents.to_vec(), vec![]).len(), 2);
     }

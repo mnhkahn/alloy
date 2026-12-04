@@ -274,8 +274,8 @@ impl Repository {
         let mut bytes = Vec::new();
         (&mut file).take(32).read_to_end(&mut bytes).map_err(err)?;
         let audio = crate::audio::supported_path(path);
-        let image = crate::preview::supported_path(path)
-            || crate::preview::has_image_signature(&bytes);
+        let image =
+            crate::preview::supported_path(path) || crate::preview::has_image_signature(&bytes);
         let limit = if audio {
             crate::audio::MAX_AUDIO_BYTES
         } else if image {
@@ -286,7 +286,9 @@ impl Repository {
         let mut document = uneditable(path, true, false, false, "");
         if file.metadata().map_err(err)?.len() <= limit as u64 {
             let remaining = limit + 1 - bytes.len();
-            file.take(remaining as u64).read_to_end(&mut bytes).map_err(err)?;
+            file.take(remaining as u64)
+                .read_to_end(&mut bytes)
+                .map_err(err)?;
         } else {
             document.note = "This file exceeds the preview size limit.".into();
             return Ok(document);
@@ -463,8 +465,16 @@ impl Repository {
             let mut document = uneditable(path, exists, false, staged, "");
             document.added = entry.index == "?" || ((head || staged) && entry.index == "A");
             document.audio = Some(crate::audio::AudioComparison {
-                left: if left.is_empty() { None } else { Some(crate::audio::prepare(path, &left)) },
-                right: if right.is_empty() && (if staged { entry.index == "D" } else { !exists }) { None } else { Some(crate::audio::prepare(path, &right)) },
+                left: if left.is_empty() {
+                    None
+                } else {
+                    Some(crate::audio::prepare(path, &left))
+                },
+                right: if right.is_empty() && (if staged { entry.index == "D" } else { !exists }) {
+                    None
+                } else {
+                    Some(crate::audio::prepare(path, &right))
+                },
             });
             return Ok(document);
         }
@@ -650,13 +660,7 @@ impl Repository {
                 }
             }
             if stage {
-                let indexed = run_index(
-                    &self.root,
-                    &["ls-files", "-z"],
-                    None,
-                    Some(index),
-                    120,
-                )?;
+                let indexed = run_index(&self.root, &["ls-files", "-z"], None, Some(index), 120)?;
                 let indexed: std::collections::HashSet<_> = indexed.split(|b| *b == 0).collect();
                 let untracked: std::collections::HashSet<_> = snapshot
                     .files
