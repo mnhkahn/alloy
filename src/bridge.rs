@@ -55,6 +55,23 @@ impl ScriptViewExtension for GitExtension {
             },
             UpdateCapabilities {disabled:self.fixture.is_some()},
         ).map_err(|e| e.to_string())?;
+        runtime.capabilities.register(
+            CapabilityDescriptor {
+                id: CapabilityId::parse("alloy.clipboard").map_err(|e| e.to_string())?,
+                version: semver::Version::new(1, 0, 0),
+                methods: BTreeMap::from([(
+                    "write".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::UiValue,
+                        output: ValueSchema::Null,
+                    },
+                )]),
+            },
+            ClipboardCapabilities {
+                live: self.fixture.is_none(),
+                last_written: None,
+            },
+        ).map_err(|e| e.to_string())?;
         runtime
             .assets
             .register("preview", PreviewAssets)
@@ -798,6 +815,83 @@ impl CapabilityHandler for UpdateCapabilities {
             "check" => {crate::updater::check()?; Ok(UiValue::Null)},
             _ => Err("Unknown update action".into()),
         }
+    }
+}
+
+struct ClipboardCapabilities {
+    live: bool,
+    last_written: Option<String>,
+}
+
+fn write_system_clipboard(text: &str) -> Result<(), String> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("无法启动剪贴板进程：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("写入剪贴板失败：{e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待剪贴板进程失败：{e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("剪贴板写入失败 (exit {})", output.status)
+        } else {
+            format!("剪贴板写入失败：{stderr}")
+        });
+    }
+    Ok(())
+}
+
+impl CapabilityHandler for ClipboardCapabilities {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if method != "write" {
+            return Err("Unknown clipboard action".into());
+        }
+        let UiValue::String(text) = input else {
+            return Err("Expected clipboard text".into());
+        };
+        if self.live {
+            write_system_clipboard(&text)?;
+        }
+        self.last_written = Some(text);
+        Ok(UiValue::Null)
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    #[test]
+    fn non_live_clipboard_records_text_without_touching_system() {
+        let mut clipboard = ClipboardCapabilities {
+            live: false,
+            last_written: None,
+        };
+        assert_eq!(
+            clipboard
+                .call("write", UiValue::String("提交前检查未通过\nline 2".into()))
+                .unwrap(),
+            UiValue::Null
+        );
+        assert_eq!(
+            clipboard.last_written.as_deref(),
+            Some("提交前检查未通过\nline 2")
+        );
+        assert!(clipboard.call("write", UiValue::Null).is_err());
+        assert!(clipboard.call("read", UiValue::String("x".into())).is_err());
     }
 }
 

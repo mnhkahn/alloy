@@ -61,6 +61,8 @@ fn prepare(
         .unwrap()
         .with_capability("alloy.update", "*")
         .unwrap()
+        .with_capability("alloy.clipboard", "*")
+        .unwrap()
         .with_capability("alloy.awake", "*")
         .unwrap()
         .with_capability("alloy.audio", "*")

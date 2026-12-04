@@ -56,6 +56,8 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .map_err(error)?
         .with_capability("alloy.update", "*")
         .map_err(error)?
+        .with_capability("alloy.clipboard", "*")
+        .map_err(error)?
         .with_capability("alloy.awake", "*")
         .map_err(error)?
         .with_capability("alloy.audio", "*")
@@ -100,6 +102,25 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         assert_eq!(node_with_key(tree,"confirmation-cancel").unwrap().attributes().get("disabled"),Some(&UiValue::Bool(false)));
         runtime.borrow_mut().component_state.set(&state_path,"busy",saved_busy).map_err(error)?;
         runtime.borrow_mut().component_state.set(&state_path,"confirm",saved_confirm).map_err(error)?;
+        // Exercise copying and dismissing an operation error banner.
+        let saved_error = state("operation_error");
+        let saved_copied = state("operation_error_copied");
+        runtime.borrow_mut().component_state.set(&state_path, "operation_error", UiValue::String("提交前检查未通过\nDiff line".into())).map_err(error)?;
+        runtime.borrow_mut().component_state.set(&state_path, "operation_error_copied", UiValue::Bool(false)).map_err(error)?;
+        let tree = life.render(&mut engine).map_err(error)?;
+        let copy_btn = node_with_key(tree, "copy-error").expect("error banner must render a copy button");
+        assert_eq!(copy_btn.attributes().get("disabled"), Some(&UiValue::Bool(false)));
+        let copy_handler = copy_btn.handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
+        let _ = life.invoke_callback_transactional(&engine, &copy_handler, UiValue::Null).map_err(error)?;
+        assert_eq!(state("operation_error_copied"), UiValue::Bool(true));
+        let tree = life.render(&mut engine).map_err(error)?;
+        assert_eq!(text_occurrences(tree, "已复制"), 1);
+        let dismiss_handler = node_with_key(tree, "dismiss-error").unwrap().handler("click").and_then(UiEventHandler::as_script).unwrap().clone();
+        let _ = life.invoke_callback_transactional(&engine, &dismiss_handler, UiValue::Null).map_err(error)?;
+        assert_eq!(state("operation_error"), UiValue::String(String::new()));
+        assert_eq!(state("operation_error_copied"), UiValue::Bool(false));
+        runtime.borrow_mut().component_state.set(&state_path, "operation_error", saved_error).map_err(error)?;
+        runtime.borrow_mut().component_state.set(&state_path, "operation_error_copied", saved_copied).map_err(error)?;
     }
     if state("sensitive_review") != UiValue::Null {
         let result = UiValue::Map(BTreeMap::from([

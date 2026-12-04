@@ -65,7 +65,7 @@ fn state_schema() { #{ fields: #{
     tree_document: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     file_menu: string_field(""), rollback_path: string_field(""), delete_path: string_field(""),
     committed_paths: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
-    operation_error: string_field(""),
+    operation_error: string_field(""), operation_error_copied: bool_field(false),
     sensitive_review: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     busy: bool_field(false), ai_running: bool_field(false), editor: bool_field(false), base_view: bool_field(false),
     snapshot: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
@@ -73,8 +73,20 @@ fn state_schema() { #{ fields: #{
 } } }
 fn dirty(ctx) { let d = ctx.get_state("doc"); d != () && ctx.get_state("draft") != d.right }
 fn status(ctx, message) { ctx.set_state("message", message); }
-fn failed(ctx, error) { ctx.set_state("busy", false); ctx.set_state("operation_error", `${error}`); status(ctx, `${error}`); }
-fn dismiss_error(ctx,payload) {ctx.set_state("operation_error","");}
+fn set_error(ctx, message) { ctx.set_state("operation_error", message); ctx.set_state("operation_error_copied", false); }
+fn failed(ctx, error) { ctx.set_state("busy", false); set_error(ctx, `${error}`); status(ctx, `${error}`); }
+fn dismiss_error(ctx,payload) {set_error(ctx,"");}
+fn copy_error(ctx, payload) {
+    let message = ctx.get_state("operation_error");
+    if message == "" { return; }
+    try {
+        ctx.call_capability("alloy.clipboard", "write", message);
+        ctx.set_state("operation_error_copied", true);
+        status(ctx, "已复制错误明细到剪贴板");
+    } catch (error) {
+        status(ctx, `复制失败：${error}`);
+    }
+}
 fn prepare_images(ctx, document) {
     if document == () || document.images == () { return document; }
     for side in ["left", "right"] {
@@ -119,7 +131,7 @@ fn loaded(ctx, result) {
     }
     if !ctx.get_state("ai_running") {ctx.set_state("busy", false);}
     status(ctx, result.message);
-    if !result.ok {ctx.set_state("operation_error",result.message);}
+    if !result.ok {set_error(ctx,result.message);}
     if "sensitive_review" in result {ctx.set_state("sensitive_review",result.sensitive_review);ctx.set_state("confirm","sensitive-commit");}
     if "tag_retry" in result { ctx.set_state("tag",result.tag_retry); ctx.set_state("confirm","tag-retry"); }
     if "overview" in result { let projects = project_list(ctx); let found = false; for i in 0..projects.len() { if projects[i].root == result.overview.root { projects[i] = result.overview; found = true; } } if !found { projects.push(result.overview); } set_projects(ctx,projects); }
@@ -187,7 +199,7 @@ fn request(ctx, op, extra) {
     if active != () && !active.merging && ["stage_paths","stage_hunks","stage","unstage"].contains(op) {
         ctx.set_state("commit", "");
     }
-    ctx.set_state("operation_error","");ctx.set_state("busy", true); sync_update_guard(ctx);status(ctx, `${op}…`);
+    set_error(ctx,"");ctx.set_state("busy", true); sync_update_guard(ctx);status(ctx, `${op}…`);
     if op == "ai_commit" {
         ctx.set_state("ai_running",true);
         ctx.start_task("alloy.git", "execute", data, Fn("ai_finished"), Fn("ai_failed"));
@@ -1563,7 +1575,14 @@ fn status_bar(ctx,s) {
 fn error_banner(ctx) {
     let message=ctx.get_state("operation_error");
     if message=="" {return row([]);}
-    row([text(`操作失败：${message}`).with_style(style().flex_grow().min_width(px(0)).max_height(px(140)).overflow_y_scroll().font_weight(600).text_color(theme_color("danger"))),button(ctx,"关闭提示",Fn("dismiss_error"),(),true)])
+    let actions = row([
+        button(ctx, if ctx.get_state("operation_error_copied") {"已复制"} else {"复制"}, Fn("copy_error"), (), true).with_key("copy-error").disabled(false),
+        button(ctx, "关闭提示", Fn("dismiss_error"), (), true).with_key("dismiss-error").disabled(false)
+    ]).with_style(style().gap(px(8)).flex_shrink(false).items_start().whitespace_nowrap());
+    row([
+        text(`操作失败：${message}`).with_style(style().flex_grow().min_width(px(0)).max_height(px(140)).overflow_y_scroll().font_weight(600).text_color(theme_color("danger"))),
+        actions
+    ])
         .with_key("operation-error").with_style(style().padding(px(12)).gap(px(12)).flex_shrink(false).border(px(1)).border_color(theme_color("danger")).background(theme_color("surface_raised")))
 }
 fn view(ctx) {
