@@ -25,6 +25,7 @@ resvg = { version = "=0.46.0", default-features = false, features = ["text", "sy
 roxmltree = "=0.21.1"
 sha2 = "0.10"
 notify = "8.2.0"
+symphonia = { version = "=0.6.1", default-features = false, features = ["ogg", "vorbis", "flac", "opt-simd"] }
 
 [[bin]]
 name = "alloy"
