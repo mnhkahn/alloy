@@ -563,6 +563,7 @@ fn file_open_failed(ctx, error) {status(ctx,`${error}`);}
 fn delete_file_now(ctx, payload) {
     if guard(ctx) {request(ctx,"delete_file",#{path:ctx.get_state("delete_path"),staged:false});}
 }
+fn format_files(ctx, payload) { if guard(ctx) && ctx.get_state("snapshot") != () { request(ctx,"format_files",#{}); } }
 fn rollback_all(ctx, payload) { if guard(ctx) {ctx.set_state("confirm","rollback-all");} }
 fn rollback_now(ctx, payload) {
     if !guard(ctx) {return;}
@@ -1051,7 +1052,13 @@ fn sidebar(ctx,s) {
     if ctx.get_state("advanced") && !s.merging { footer.push(button(ctx,"Commit staged index",Fn("commit_index"),(),has_message(ctx))); }
     footer.push(commit_actions(ctx,can_commit));
     column([
-        row([text(if s.merging {"Merge"} else {"Commit"}).with_style(style().font_size(px(14)).font_weight(600)),button(ctx,"Refresh",Fn("refresh"),(),true),button(ctx,"Rollback all",Fn("rollback_all"),(),!s.merging && s.files.len()>0),button(ctx,if ctx.get_state("advanced") {"Hide staging"} else {"Staging…"},Fn("staging_toggle"),(),true)]).with_style(style().padding_x(px(6)).gap(px(6)).items_center()),
+        row([
+            text(if s.merging {"Merge"} else {"Commit"}).with_style(style().font_size(px(14)).font_weight(600).flex_shrink(false).whitespace_nowrap()),
+            button(ctx,"Refresh",Fn("refresh"),(),true).with_style(style().flex_shrink(false).whitespace_nowrap()),
+            button(ctx,"Format",Fn("format_files"),(),!s.merging && s.files.len()>0).with_style(style().flex_shrink(false).whitespace_nowrap()),
+            button(ctx,"Rollback all",Fn("rollback_all"),(),!s.merging && s.files.len()>0).with_style(style().flex_shrink(false).whitespace_nowrap()),
+            button(ctx,if ctx.get_state("advanced") {"Hide staging"} else {"Staging…"},Fn("staging_toggle"),(),true).with_style(style().flex_shrink(false).whitespace_nowrap())
+        ]).with_style(style().padding_x(px(4)).gap(px(4)).items_center().overflow_x_scroll()),
         input::Input(#{key:`filter-${ctx.get_state("focus_filter_id")}`,autofocus:ctx.get_state("focus_filter_id")>0,label:"Filter changed files",value:ctx.get_state("filter"),placeholder:"Filter files…",on_change:Fn("filter_change"),part_styles:#{input:style().height(px(26)).font_size(px(12))}}),
         if virtualized {sidebar_virtual_list(ctx,s,items)}
         else {column(items).with_key("file-list").with_style(style().flex_grow().min_height(px(0)).overflow_y_scroll())},

@@ -539,6 +539,28 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
             repo.rollback(None)?;
             message = "Committed files rolled back; new files preserved".into();
         }
+        "format_files" => {
+            let before = repo.snapshot()?;
+            if before.merging || before.files.iter().any(|f| f.conflict) {
+                return Err("Finish the merge before formatting files.".into());
+            }
+            let mut paths = Vec::new();
+            let mut fully_staged = Vec::new();
+            for file in &before.files {
+                if file.work == "D" || (file.index == "D" && file.work == " ") {
+                    continue;
+                }
+                paths.push(file.path.clone());
+                if file.index != " " && file.index != "?" && !file.conflict && file.work == " " {
+                    fully_staged.push(file.path.clone());
+                }
+            }
+            let report = alloy::format::format_paths(&repo.root, &paths)?;
+            if report.formatted_files > 0 && !fully_staged.is_empty() {
+                repo.stage_paths(&fully_staged, true)?;
+            }
+            message = report.summary();
+        }
         "save" => {
             repo.save(
                 path,

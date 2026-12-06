@@ -4,6 +4,7 @@ pub mod awake;
 pub mod cmsg;
 pub mod commit;
 mod diagnostics;
+pub mod format;
 pub mod git;
 mod git_proxy;
 pub mod history;
