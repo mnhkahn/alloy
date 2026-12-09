@@ -140,3 +140,23 @@ void alloy_updater_set_blocked(int value) {
         dispatch_async(dispatch_get_main_queue(), install);
     }
 }
+void alloy_show_fatal_error(const char *message) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return;
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activateIgnoringOtherApps:YES];
+        NSString *detail = message ? [NSString stringWithUTF8String:message] : @"Unknown error";
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = @"Alloy 启动失败";
+        alert.informativeText = detail;
+        [alert addButtonWithTitle:@"退出"];
+        [alert addButtonWithTitle:@"复制错误信息"];
+        if ([alert runModal] == NSAlertSecondButtonReturn) {
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            [pb setString:detail forType:NSPasteboardTypeString];
+        }
+    }
+}

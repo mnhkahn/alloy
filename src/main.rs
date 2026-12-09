@@ -214,12 +214,18 @@ fn main() {
                 })
                 .run()
             {
-                eprintln!("Alloy: {error}");
+                let message = error.to_string();
+                eprintln!("Alloy: {message}");
+                updater::show_fatal_error(&message);
                 std::process::exit(1);
             }
         }
         Err(error) => {
-            eprintln!("Alloy: {error}");
+            let message = error.to_string();
+            eprintln!("Alloy: {message}");
+            if !check {
+                updater::show_fatal_error(&message);
+            }
             std::process::exit(1);
         }
     }

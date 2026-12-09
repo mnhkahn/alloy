@@ -1221,36 +1221,37 @@ fn project_form(ctx) {
     let busy = ctx.get_state("busy");
     let target = ctx.get_state("add_project_path");
     target.trim();
+    let header_row = row([
+        text("添加项目").with_style(style().font_size(px(16)).font_weight(700).flex_grow()),
+        button(ctx,"×",Fn("project_add"),(),true).with_key("add-project-close").with_style(style().padding_x(px(8)).padding_y(px(2)))
+    ]).with_style(style().items_center().gap(px(8)));
+    let browse_style = style().padding_x(px(12)).padding_y(px(6)).border(px(1)).border_color(theme_color("accent"));
+    let browse_style = browse_style.background(theme_color("accent")).text_color(theme_color("on_accent")).hover(style().background(theme_color("accent_hover")));
+    let browse_btn = button(ctx,"选择文件夹…",Fn("browse"),(),!busy).with_key("add-project-browse").with_style(browse_style);
+    let browse_row = row([browse_btn, small("打开 macOS 目录选择器（也可按 ⌘O）")]).with_style(style().items_center().gap(px(10)));
+    let path_input = input::Input(#{
+        key:"repository",
+        label:"或输入本地仓库路径",
+        value:ctx.get_state("add_project_path"),
+        placeholder:"/path/to/repository",
+        on_change:Fn("add_project_path_change"),
+        on_submit:Fn("open_add_project"),
+        disabled:busy
+    });
+    let footer_row = row([
+        row([]).with_style(style().flex_grow()),
+        button(ctx,"取消",Fn("project_add"),(),!busy).with_key("add-project-cancel"),
+        button(ctx,"打开",Fn("open_add_project"),(),!busy && target != "").with_key("add-project-open")
+    ]).with_style(style().gap(px(8)).items_center());
+    let panel_style = style().width(px(520)).padding(px(18)).gap(px(12)).radius(px(6));
+    let panel_style = panel_style.border(px(1)).border_color(theme_color("border")).background(theme_color("surface")).text_color(theme_color("text_primary"));
     let panel = column([
-        row([
-            text("添加项目").with_style(style().font_size(px(16)).font_weight(700).flex_grow()),
-            button(ctx,"×",Fn("project_add"),(),true).with_key("add-project-close").with_style(style().padding_x(px(8)).padding_y(px(2)))
-        ]).with_style(style().items_center().gap(px(8))),
+        header_row,
         small("从系统访达选择 Git 仓库文件夹，或直接输入本地路径。"),
-        row([
-            button(ctx,"选择文件夹…",Fn("browse"),(),!busy)
-                .with_key("add-project-browse")
-                .with_style(style().padding_x(px(12)).padding_y(px(6)).border(px(1)).border_color(theme_color("accent")).background(theme_color("accent")).text_color(theme_color("on_accent")).hover(style().background(theme_color("accent_hover")))),
-            small("打开 macOS 目录选择器（也可按 ⌘O）")
-        ]).with_style(style().items_center().gap(px(10))),
-        input::Input(#{
-            key:"repository",
-            label:"或输入本地仓库路径",
-            value:ctx.get_state("add_project_path"),
-            placeholder:"/path/to/repository",
-            on_change:Fn("add_project_path_change"),
-            on_submit:Fn("open_add_project"),
-            disabled:busy
-        }),
-        row([
-            row([]).with_style(style().flex_grow()),
-            button(ctx,"取消",Fn("project_add"),(),!busy).with_key("add-project-cancel"),
-            button(ctx,"打开",Fn("open_add_project"),(),!busy && target != "").with_key("add-project-open")
-        ]).with_style(style().gap(px(8)).items_center())
-    ])
-        .accessibility_role("dialog")
-        .accessibility_label("添加项目")
-        .with_style(style().width(px(520)).padding(px(18)).gap(px(12)).radius(px(6)).border(px(1)).border_color(theme_color("border")).background(theme_color("surface")).text_color(theme_color("text_primary")));
+        browse_row,
+        path_input,
+        footer_row
+    ]).accessibility_role("dialog").accessibility_label("添加项目").with_style(panel_style);
     overlay(
         row([]),
         panel,

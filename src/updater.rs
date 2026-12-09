@@ -7,6 +7,7 @@ mod native {
         pub fn alloy_updater_can_check() -> i32;
         pub fn alloy_updater_check() -> i32;
         pub fn alloy_updater_set_blocked(blocked: i32);
+        pub fn alloy_show_fatal_error(message: *const std::ffi::c_char);
     }
 }
 pub fn start() {
@@ -48,4 +49,14 @@ pub fn set_blocked(blocked: bool) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = blocked;
+}
+pub fn show_fatal_error(message: &str) {
+    #[cfg(target_os = "macos")]
+    if let Ok(text) = std::ffi::CString::new(message.replace('\0', " ")) {
+        unsafe {
+            native::alloy_show_fatal_error(text.as_ptr());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = message;
 }
