@@ -15,4 +15,5 @@ pub mod preview;
 pub mod projects;
 mod svg_wiring;
 pub mod tag;
+pub mod themes;
 pub mod watch;

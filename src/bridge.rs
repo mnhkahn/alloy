@@ -80,6 +80,43 @@ impl ScriptViewExtension for GitExtension {
             .capabilities
             .register(
                 CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.theme").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "catalog".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "get".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "set".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                ThemeCapabilities::new(if self.fixture.is_none() {
+                    Some(alloy::preferences::store_path()?)
+                } else {
+                    None
+                })?,
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
                     id: CapabilityId::parse("alloy.update").map_err(|e| e.to_string())?,
                     version: semver::Version::new(1, 0, 0),
                     methods: BTreeMap::from([
@@ -447,7 +484,13 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
                 .output()
                 .map_err(|e| e.to_string())?;
             if !out.status.success() {
-                return Err("Folder selection cancelled.".into());
+                return Ok(json!({
+                    "ok": true,
+                    "cancelled": true,
+                    "message": "已取消选择文件夹",
+                    "snapshot": null,
+                    "document": null
+                }));
             }
             Repository::open(String::from_utf8_lossy(&out.stdout).trim())?
         }
@@ -823,6 +866,48 @@ fn from_ui(value: UiValue) -> Value {
 }
 
 struct Boot(Value);
+struct ThemeCapabilities {
+    current: String,
+    preferences_path: Option<std::path::PathBuf>,
+}
+impl ThemeCapabilities {
+    fn new(preferences_path: Option<std::path::PathBuf>) -> Result<Self, String> {
+        let saved = match &preferences_path {
+            Some(path) => alloy::preferences::Preferences::read(path)?.theme,
+            None => String::new(),
+        };
+        Ok(Self {
+            current: alloy::themes::normalize_id(&saved).into(),
+            preferences_path,
+        })
+    }
+}
+impl CapabilityHandler for ThemeCapabilities {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        match method {
+            "catalog" => Ok(to_ui(alloy::themes::catalog())),
+            "get" => Ok(UiValue::String(self.current.clone())),
+            "set" => match input {
+                UiValue::String(id) => {
+                    if !alloy::themes::is_valid_id(&id) {
+                        return Err(format!("Unknown theme: {id}"));
+                    }
+                    if let Some(path) = &self.preferences_path {
+                        let mut preferences = alloy::preferences::Preferences::read(path)?;
+                        preferences.theme = id.clone();
+                        preferences
+                            .save(path)
+                            .map_err(|e| format!("无法保存主题设置：{e}"))?;
+                    }
+                    self.current = id.clone();
+                    Ok(UiValue::String(id))
+                }
+                _ => Err("Expected theme id string".into()),
+            },
+            _ => Err("Unknown theme method".into()),
+        }
+    }
+}
 struct AwakeCapabilities {
     monitor: alloy::awake::Monitor,
     preferences_path: Option<std::path::PathBuf>,

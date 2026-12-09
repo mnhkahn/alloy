@@ -25,7 +25,10 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .compile_self_contained_named("main", include_str!("../ui/main.rhai"))
         .map_err(error)?;
     let schema = engine.root_state_schema(&compiled).map_err(error)?;
-    let theme = load_theme_source(engine.engine(), "theme", gpui_rhai_registry::DEFAULT_THEME)
+    let theme_variants: Vec<_> = alloy::themes::all_theme_sources()
+        .into_iter()
+        .map(|(name, source)| load_theme_source(engine.engine(), &name, &source))
+        .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
     let mut runtime = UiRuntimeState::new();
     runtime
@@ -36,7 +39,7 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         )
         .map_err(error)?;
     runtime.theme = Some(
-        ThemeManager::from_variants([theme], ThemeSelection::new("Default", "Dark"))
+        ThemeManager::from_variants(theme_variants, ThemeSelection::new("Default", "Dark"))
             .map_err(error)?,
     );
     runtime.windows.register_open("main").map_err(error)?;
@@ -61,6 +64,8 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .with_capability("alloy.awake", "*")
         .map_err(error)?
         .with_capability("alloy.audio", "*")
+        .map_err(error)?
+        .with_capability("alloy.theme", "*")
         .map_err(error)?
         .with_capability("alloy.git", "*")
         .map_err(error)?
@@ -447,6 +452,54 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .invoke_callback_transactional(&engine, &close, UiValue::Null)
         .map_err(error)?;
     assert_eq!(get("model_api_key"), UiValue::String(String::new()));
+    let tree = life.render(&mut engine).map_err(error)?;
+    assert!(
+        find_node(tree, "open-settings").is_none(),
+        "Settings lives in the macOS application menu, not the header bar"
+    );
+    let open_settings = runtime
+        .borrow()
+        .actions
+        .dispatch(
+            &gpui_rhai::ActionId::parse("alloy.settings").unwrap(),
+            UiValue::Null,
+        )
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &open_settings.callback, open_settings.payload)
+        .map_err(error)?;
+    assert_eq!(get("acp_page_open"), UiValue::Bool(true));
+    let tree = life.render(&mut engine).map_err(error)?;
+    assert!(find_node(tree, "theme-settings").is_some());
+    assert!(find_node(tree, "theme-sepia").is_some());
+    let switch_sepia = runtime
+        .borrow()
+        .actions
+        .dispatch(
+            &gpui_rhai::ActionId::parse("alloy.theme_sepia").unwrap(),
+            UiValue::Null,
+        )
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &switch_sepia.callback, switch_sepia.payload)
+        .map_err(error)?;
+    assert_eq!(get("theme_id"), UiValue::String("sepia".into()));
+    let switch_system = runtime
+        .borrow()
+        .actions
+        .dispatch(
+            &gpui_rhai::ActionId::parse("alloy.theme_system").unwrap(),
+            UiValue::Null,
+        )
+        .map_err(error)?;
+    let _ = life
+        .invoke_callback_transactional(&engine, &switch_system.callback, switch_system.payload)
+        .map_err(error)?;
+    assert_eq!(get("theme_id"), UiValue::String("system".into()));
+    let _ = life
+        .invoke_callback_transactional(&engine, &close, UiValue::Null)
+        .map_err(error)?;
+    assert_eq!(get("acp_page_open"), UiValue::Bool(false));
     for (field, value) in [
         ("acp_agents", original_agents),
         ("selected_acp", original_acp),

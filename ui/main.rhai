@@ -25,8 +25,10 @@ fn state_schema() { #{ fields: #{
     summaries_pending: bool_field(false), summaries_error: string_field(""),
     large_file_rows: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     project_rows: #{schema:#{type:"ui_value"}, "default":#{type:"array",value:[]}},
-    projects_open: bool_field(false), projects_loading: bool_field(false), add_project: bool_field(false),
+    projects_open: bool_field(false), projects_loading: bool_field(false), add_project: bool_field(false), add_project_path: string_field(""),
     acp_page_open: bool_field(false), acp_select_open: bool_field(false),
+    theme_id: string_field("dark"),
+    themes: #{ schema: #{ type: "ui_value" }, "default": #{ type: "array", value: [] } },
     acp_agents: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     direct_models: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     selected_model: string_field(""), registration_type: string_field("acp"),
@@ -66,6 +68,7 @@ fn state_schema() { #{ fields: #{
     file_menu: string_field(""), rollback_path: string_field(""), delete_path: string_field(""),
     committed_paths: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     operation_error: string_field(""), operation_error_copied: bool_field(false),
+    copied_path: string_field(""),
     sensitive_review: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     busy: bool_field(false), ai_running: bool_field(false), editor: bool_field(false), base_view: bool_field(false),
     snapshot: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
@@ -83,6 +86,16 @@ fn copy_error(ctx, payload) {
         ctx.call_capability("alloy.clipboard", "write", message);
         ctx.set_state("operation_error_copied", true);
         status(ctx, "已复制错误明细到剪贴板");
+    } catch (error) {
+        status(ctx, `复制失败：${error}`);
+    }
+}
+fn copy_file_path(ctx, path) {
+    if path == "" { return; }
+    try {
+        ctx.call_capability("alloy.clipboard", "write", path);
+        ctx.set_state("copied_path", path);
+        status(ctx, `已复制路径：${path}`);
     } catch (error) {
         status(ctx, `复制失败：${error}`);
     }
@@ -130,6 +143,7 @@ fn loaded(ctx, result) {
         if !ctx.get_state("log_mode") && !ctx.get_state("tree_mode") {audio_sync(ctx,result.document);}
     }
     if !ctx.get_state("ai_running") {ctx.set_state("busy", false);}
+    if "cancelled" in result && result.cancelled { status(ctx, result.message); return; }
     status(ctx, result.message);
     if !result.ok {set_error(ctx,result.message);}
     if "sensitive_review" in result {ctx.set_state("sensitive_review",result.sensitive_review);ctx.set_state("confirm","sensitive-commit");}
@@ -261,6 +275,9 @@ fn guard(ctx) {
 fn init(ctx) {
     let shortcuts = ctx.call_capability("alloy.boot","shortcuts",()); ctx.set_state("shortcuts",shortcuts);
     let registered = []; for shortcut in shortcuts { if !registered.contains(shortcut.action) {ctx.register_action(shortcut.action,Fn(shortcut.handler)); registered.push(shortcut.action);} }
+    let themes = ctx.call_capability("alloy.theme","catalog",()); ctx.set_state("themes",themes);
+    for t in themes { ctx.register_action(t.action,Fn("select_theme_action").curry(t.id)); }
+    apply_theme(ctx,ctx.call_capability("alloy.theme","get",()));
     ctx.set_close_handler(Fn("closing"));
     ctx.set_state("projects_loading",true);ctx.start_task("alloy.git","execute",#{op:"projects"},Fn("projects_loaded"),Fn("projects_failed"));
     let fixture = ctx.call_capability("alloy.boot", "state", ());
@@ -381,6 +398,26 @@ fn acp_page_open(ctx, payload) {
     }
 }
 fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");ctx.set_state("acp_page_open",false);}
+fn theme_list(ctx) {let themes=ctx.get_state("themes"); if themes==() {[]} else {themes}}
+fn apply_theme(ctx, id) {
+    let themes=theme_list(ctx);
+    for t in themes {
+        if t.id==id {
+            if t.system {ctx.set_theme_system(t.family);} else {ctx.set_theme(t.family,t.variant);}
+            ctx.set_state("theme_id",t.id);
+            return;
+        }
+    }
+}
+fn select_theme(ctx, id) {
+    apply_theme(ctx,id);
+    try {ctx.call_capability("alloy.theme","set",id);}
+    catch(error) {
+        if ctx.get_state("acp_page_open") {acp_status(ctx,`保存主题失败：${error}`);}
+        else {status(ctx,`保存主题失败：${error}`);}
+    }
+}
+fn select_theme_action(id, ctx, payload) {select_theme(ctx,id);}
 fn acp_agent_list(ctx) {let agents=ctx.get_state("acp_agents");if agents==() {[]} else {agents}}
 fn direct_model_list(ctx) {let models=ctx.get_state("direct_models");if models==() {[]} else {models}}
 fn sync_pre_commit_repo_input(ctx) {
@@ -532,7 +569,23 @@ fn project_choose(ctx, root) {
     if s != () && s.root == root { return; }
     request(ctx,"open",#{root:root,staged:false,path:""});
 }
-fn project_add(ctx, payload) { if guard(ctx) { ctx.set_state("projects_open",false); ctx.set_state("add_project",!ctx.get_state("add_project")); } }
+fn project_add(ctx, payload) {
+    if guard(ctx) {
+        let next = !ctx.get_state("add_project");
+        ctx.set_state("projects_open",false);
+        ctx.set_state("add_project",next);
+        if next { ctx.set_state("add_project_path",""); }
+    }
+}
+fn project_add_open_change(ctx, open) { ctx.set_state("add_project", open); }
+fn add_project_path_change(ctx, value) { ctx.set_state("add_project_path", value); }
+fn open_add_project(ctx, payload) {
+    if !guard(ctx) { return; }
+    let target = ctx.get_state("add_project_path");
+    target.trim();
+    if target == "" { return; }
+    request(ctx, "open", #{root: target, staged: false, path: ""});
+}
 fn root_change(ctx, value) { ctx.set_state("root", value); }
 fn url_change(ctx, value) { ctx.set_state("url", value); }
 fn filter_change(ctx, value) { ctx.set_state("filter", value);sync_file_rows(ctx); }
@@ -1069,9 +1122,15 @@ fn diff_path_bar(ctx,path,old_path,key) {
     let root=ctx.get_state("snapshot").root;
     let full_path=`${root}/${path}`;
     let label=if old_path=="" {full_path} else {`${root}/${old_path} → ${full_path}`};
-    let trigger=text(label).accessibility_label(`File path: ${label}`).with_style(style().font_size(px(11)).font_family("Menlo").min_width(px(0)).whitespace_nowrap().text_ellipsis().overflow_hidden().text_color(theme_color("text_muted")));
+    let trigger=text(label).selectable(true).accessibility_label(`File path: ${label}`).with_style(style().font_size(px(11)).font_family("Menlo").min_width(px(0)).whitespace_nowrap().text_ellipsis().overflow_hidden().text_color(theme_color("text_muted")));
     let path_node=tooltip::Tooltip(#{key:key,label:label,trigger:trigger,content:text(label),placement:"bottom"}).with_style(style().flex_grow().min_width(px(0)));
-    row([path_node]).with_key(`${key}-bar`).with_style(style().height(px(26)).min_height(px(26)).flex_shrink(false).min_width(px(0)).padding_x(px(10)).items_center().background(theme_color("surface_raised")))
+    let copied=ctx.get_state("copied_path")==full_path;
+    let copy_btn=button(ctx,if copied {"已复制"} else {"复制"},Fn("copy_file_path"),full_path,true)
+        .with_key(`${key}-copy`)
+        .accessibility_label(`Copy file path: ${full_path}`)
+        .disabled(false)
+        .with_style(style().font_size(px(11)).padding_x(px(6)).padding_y(px(1)).flex_shrink(false).whitespace_nowrap());
+    row([path_node,copy_btn]).with_key(`${key}-bar`).with_style(style().height(px(26)).min_height(px(26)).flex_shrink(false).min_width(px(0)).padding_x(px(10)).gap(px(8)).items_center().background(theme_color("surface_raised")))
 }
 fn conflict_count(s) {let count=0;for file in s.files {if file.conflict {count+=1;}} count}
 fn merge_markers(ctx) {for line in ctx.get_state("draft").split("\n") {for prefix in ["<<<<<<<","|||||||","=======",">>>>>>>"] {if line.starts_with(prefix) {return true;}}} false}
@@ -1158,11 +1217,55 @@ fn content(ctx) {
     column(children).disabled(ctx.get_state("selecting")).with_style(style().flex_grow().min_width(px(0)).min_height(px(0)))
 }
 fn project_form(ctx) {
-    if !ctx.get_state("add_project") { return row([]); }
-    row([
-        input::Input(#{key:"repository",label:"Repository path",value:ctx.get_state("root"),placeholder:"/path/to/repository",on_change:Fn("root_change"),on_submit:Fn("open_repo"),disabled:ctx.get_state("busy")}).with_style(style().flex_grow()),
-        button(ctx,"Open",Fn("open_repo"),(),true),button(ctx,"Browse…",Fn("browse"),(),true),button(ctx,"Cancel",Fn("project_add"),(),true)
-    ]).with_style(style().padding_x(px(10)).padding_y(px(4)).gap(px(6)).items_center())
+    let open = ctx.get_state("add_project");
+    let busy = ctx.get_state("busy");
+    let target = ctx.get_state("add_project_path");
+    target.trim();
+    let panel = column([
+        row([
+            text("添加项目").with_style(style().font_size(px(16)).font_weight(700).flex_grow()),
+            button(ctx,"×",Fn("project_add"),(),true).with_key("add-project-close").with_style(style().padding_x(px(8)).padding_y(px(2)))
+        ]).with_style(style().items_center().gap(px(8))),
+        small("从系统访达选择 Git 仓库文件夹，或直接输入本地路径。"),
+        row([
+            button(ctx,"选择文件夹…",Fn("browse"),(),!busy)
+                .with_key("add-project-browse")
+                .with_style(style().padding_x(px(12)).padding_y(px(6)).border(px(1)).border_color(theme_color("accent")).background(theme_color("accent")).text_color(theme_color("on_accent")).hover(style().background(theme_color("accent_hover")))),
+            small("打开 macOS 目录选择器（也可按 ⌘O）")
+        ]).with_style(style().items_center().gap(px(10))),
+        input::Input(#{
+            key:"repository",
+            label:"或输入本地仓库路径",
+            value:ctx.get_state("add_project_path"),
+            placeholder:"/path/to/repository",
+            on_change:Fn("add_project_path_change"),
+            on_submit:Fn("open_add_project"),
+            disabled:busy
+        }),
+        row([
+            row([]).with_style(style().flex_grow()),
+            button(ctx,"取消",Fn("project_add"),(),!busy).with_key("add-project-cancel"),
+            button(ctx,"打开",Fn("open_add_project"),(),!busy && target != "").with_key("add-project-open")
+        ]).with_style(style().gap(px(8)).items_center())
+    ])
+        .accessibility_role("dialog")
+        .accessibility_label("添加项目")
+        .with_style(style().width(px(520)).padding(px(18)).gap(px(12)).radius(px(6)).border(px(1)).border_color(theme_color("border")).background(theme_color("surface")).text_color(theme_color("text_primary")));
+    overlay(
+        row([]),
+        panel,
+        #{
+            id:"add-project-dialog",
+            kind:"dialog",
+            placement:"center",
+            open:open,
+            gap:0,
+            modal:true,
+            dismiss_on_escape:true,
+            dismiss_on_outside:true,
+            initial_focus:"first"
+        }
+    ).with_key("add-project-dialog").on_open_change(Fn("project_add_open_change"))
 }
 fn project_virtual_row(ctx,payload) {
     let p=payload.item;let s=ctx.get_state("snapshot");
@@ -1212,7 +1315,9 @@ fn acp_config_page(ctx) {
     ]};
     column([
         watch_timer::WatchTimer(#{key:"watch-timer",sequence:ctx.get_state("watch_tick_id"),on_tick:Fn("watch_tick")}),
-        row([button(ctx,"← Back",Fn("acp_page_close"),(),true),text("AI configuration").with_style(style().font_size(px(18)).font_weight(700))]).with_style(style().gap(px(12)).items_center()),
+        row([button(ctx,"← Back",Fn("acp_page_close"),(),true),text("Settings").with_style(style().font_size(px(18)).font_weight(700))]).with_style(style().gap(px(12)).items_center()),
+        theme_settings_section(ctx),
+        text("AI configuration").with_style(style().font_size(px(16)).font_weight(700)),
         small("选择 ACP 代理或直连模型，用于生成并提交 Commit message。"),
         if agents.len()==0 && ctx.get_state("projects_loading") {small("Loading saved ACP agents…")} else {small("已注册的 ACP 代理和直连模型")},
         column(rows).with_style(style().gap(px(4))),
@@ -1255,6 +1360,57 @@ fn pre_commit_settings_section(ctx) {
         ]).with_style(style().gap(px(8))));
     }
     column(nodes).with_key("pre-commit-settings").with_style(style().padding_top(px(12)).gap(px(10)).border_top(px(1)).border_color(theme_color("border")))
+}
+fn theme_chip(ctx, t) {
+    let active=ctx.get_state("theme_id")==t.id;
+    let swatch=row([
+        row([]).with_style(style().width(px(6)).height(px(6)).radius(px(3)).background(rgba(t.accent_rgba)))
+    ]).with_style(style().width(px(16)).height(px(16)).flex_shrink(false).items_center().justify_center().radius(px(3)).border(px(1)).border_color(rgba(t.accent_rgba)).background(rgba(t.bg_rgba)));
+    row([
+        swatch,
+        text(if active {`✓ ${t.label}`} else {t.label}).with_style(style().font_size(px(12)).font_weight(if active {600} else {400}).whitespace_nowrap())
+    ])
+        .with_key(`theme-${t.id}`)
+        .accessibility_role("button")
+        .accessibility_label(`切换主题：${t.label}`)
+        .tab_index(0)
+        .on_click_value(Fn("select_theme"),t.id)
+        .on_key_value("enter",Fn("select_theme"),t.id)
+        .on_key_value("space",Fn("select_theme"),t.id)
+        .with_style(style().padding_x(px(10)).padding_y(px(6)).gap(px(7)).items_center().radius(px(4)).border(px(1)).border_color(if active {theme_color("accent")} else {theme_color("border")}).background(if active {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover"))))
+}
+fn theme_chip_rows(ctx, items) {
+    let rows=[]; let current=[];
+    for t in items {
+        current.push(theme_chip(ctx,t));
+        if current.len()==6 {
+            rows.push(row(current).with_style(style().gap(px(8)).items_center()));
+            current=[];
+        }
+    }
+    if current.len()>0 {rows.push(row(current).with_style(style().gap(px(8)).items_center()));}
+    rows
+}
+fn theme_settings_section(ctx) {
+    let themes=theme_list(ctx);
+    let system_items=[]; let light_items=[]; let dark_items=[];
+    for t in themes {
+        if t.system {system_items.push(t);}
+        else if t.dark {dark_items.push(t);}
+        else {light_items.push(t);}
+    }
+    let nodes=[
+        text("外观主题").with_style(style().font_size(px(16)).font_weight(700)),
+        small("选择界面皮肤，也可随时在顶部菜单栏「视图 → 主题」切换。")
+    ];
+    if system_items.len()>0 {
+        for r in theme_chip_rows(ctx,system_items) {nodes.push(r);}
+    }
+    nodes.push(small("浅色"));
+    for r in theme_chip_rows(ctx,light_items) {nodes.push(r);}
+    nodes.push(small("深色"));
+    for r in theme_chip_rows(ctx,dark_items) {nodes.push(r);}
+    column(nodes).with_key("theme-settings").with_style(style().padding_bottom(px(12)).gap(px(8)).border_bottom(px(1)).border_color(theme_color("border")))
 }
 fn history_request(ctx,op,extra) {
     audio_stop(ctx);
@@ -1600,7 +1756,6 @@ fn view(ctx) {
         small(if s == () {"A home for your changes"} else {`${s.branch}  ·  ${s.upstream}`}),
         row([
             awake_checkbox(ctx),
-            button(ctx,"Settings",Fn("acp_page_open"),(),true).with_key("open-settings"),
             button(ctx,"Log",Fn("history_toggle"),(),s != ()).with_style(style().background(if ctx.get_state("log_mode") {theme_color("selection")} else {theme_color("surface_raised")})),
             button(ctx,"Tree",Fn("tree_toggle"),(),s != ()).with_key("repository-tree").with_style(style().background(if ctx.get_state("tree_mode") {theme_color("selection")} else {theme_color("surface_raised")})),
             button(ctx,shortcut_label(ctx,"Refresh","alloy.refresh"),Fn("refresh"),(),s != ()),button(ctx,shortcut_label(ctx,"Fetch","alloy.fetch"),Fn("fetch"),(),s != ()),button(ctx,shortcut_label(ctx,"Pull","alloy.pull_prompt"),Fn("pull_prompt"),(),s != ()),button(ctx,shortcut_label(ctx,"Push","alloy.push_prompt"),Fn("push_prompt"),(),s != ()),button(ctx,shortcut_label(ctx,"Tag…","alloy.tag"),Fn("tag_prompt"),(),s != ())

@@ -9,6 +9,13 @@ pub const SHORTCUTS: &[(&str, &str, &str, &str, &str)] = &[
         "Application",
     ),
     (
+        "cmd-,",
+        "alloy.settings",
+        "acp_page_open",
+        "Settings…",
+        "Application",
+    ),
+    (
         "cmd-w",
         "alloy.close_tab",
         "close_active",
@@ -248,5 +255,9 @@ mod tests {
             assert!(keys.insert(key));
             assert!(!["alt-left", "alt-right", "cmd-r", "cmd-backspace"].contains(key));
         }
+        assert!(super::SHORTCUTS.iter().any(|entry| {
+            entry.0 == "cmd-," && entry.1 == "alloy.settings" && entry.2 == "acp_page_open"
+        }));
+        assert_eq!(super::display_key("cmd-,"), "⌘,");
     }
 }

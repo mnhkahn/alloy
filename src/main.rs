@@ -5,8 +5,8 @@ mod check;
 mod shortcuts;
 mod updater;
 use gpui_rhai::{
-    ActionId, AppManifest, EmbeddedScriptSource, EmbeddedScriptView, KeyBindingSpec, ModuleId,
-    ScriptApplication,
+    ActionId, AppManifest, DispatchScriptAction, EmbeddedScriptSource, EmbeddedScriptView,
+    KeyBindingSpec, ModuleId, ScriptApplication,
 };
 use std::{
     collections::BTreeMap,
@@ -67,13 +67,16 @@ fn prepare(
         .unwrap()
         .with_capability("alloy.audio", "*")
         .unwrap()
+        .with_capability("alloy.theme", "*")
+        .unwrap()
         .with_capability("alloy.git", "*")
         .unwrap();
     let mut view = EmbeddedScriptView::new(
         entry,
         EmbeddedScriptSource::new(sources),
-        gpui_rhai_registry::DEFAULT_THEME,
+        alloy::themes::primary_theme_source(),
     )
+    .theme_sources(alloy::themes::extra_theme_sources())
     .asset_sources(ui_assets())
     .manifest(manifest)
     .extension(bridge::GitExtension {
@@ -93,6 +96,50 @@ fn prepare(
     }
     view.prepare()
 }
+fn app_menus() -> Vec<gpui_rhai::gpui::Menu> {
+    let theme_items = alloy::themes::MENU_ITEMS
+        .iter()
+        .map(|item| {
+            gpui_rhai::gpui::MenuItem::action(
+                item.label,
+                DispatchScriptAction {
+                    id: item.action.into(),
+                },
+            )
+        })
+        .collect();
+    vec![
+        gpui_rhai::gpui::Menu {
+            name: "Alloy".into(),
+            disabled: false,
+            items: vec![
+                gpui_rhai::gpui::MenuItem::action(
+                    "Settings…",
+                    DispatchScriptAction {
+                        id: "alloy.settings".into(),
+                    },
+                ),
+                gpui_rhai::gpui::MenuItem::separator(),
+                gpui_rhai::gpui::MenuItem::action(
+                    "Quit Alloy",
+                    DispatchScriptAction {
+                        id: "alloy.quit".into(),
+                    },
+                ),
+            ],
+        },
+        gpui_rhai::gpui::Menu {
+            name: "视图".into(),
+            disabled: false,
+            items: vec![gpui_rhai::gpui::MenuItem::submenu(gpui_rhai::gpui::Menu {
+                name: "主题".into(),
+                disabled: false,
+                items: theme_items,
+            })],
+        },
+    ]
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
@@ -152,8 +199,9 @@ fn main() {
         Ok(prepared) => {
             if let Err(error) = ScriptApplication::new(prepared)
                 .window_size(1440.0, 900.0)
-                .window_options(|mut options, _| {
+                .window_options(|mut options, cx| {
                     app_icon::install();
+                    cx.set_menus(app_menus());
                     updater::start();
                     if let Some(titlebar) = options.titlebar.as_mut() {
                         titlebar.title = Some("Alloy".into());
