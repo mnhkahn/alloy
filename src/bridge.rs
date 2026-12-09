@@ -1,200 +1,282 @@
-//! UI-facing host services: the Git operation dispatcher, audio, keep-awake, clipboard and the
-//! updater guard. Nothing here knows about the widget toolkit.
 use alloy::git::{self, Repository};
-use serde::{Deserialize, Serialize};
+use gpui_rhai::{
+    AsyncCapabilityHandler, CapabilityDescriptor, CapabilityHandler, CapabilityId,
+    CapabilityMethod, ScriptViewExtension, TaskWork, UiRuntimeState, UiValue, ValueSchema,
+};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
-use crate::audio_player::AudioPlayer;
-
-pub type Gate = Arc<Mutex<()>>;
-pub type Watcher = Arc<Mutex<Option<alloy::watch::RepositoryWatch>>>;
-pub type ImageLoader = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-
-/// Live apps touch the user's preferences, clipboard and updater; headless checks use a fixture
-/// and stay isolated from them.
-pub struct Host {
-    pub live: bool,
+pub struct GitExtension {
     pub initial: String,
     pub fixture: Option<Value>,
-    pub audio: AudioPlayer,
-    awake: Awake,
-    clipboard_last: Option<String>,
-    gate: Gate,
-    watcher: Watcher,
-    image_loader: Option<ImageLoader>,
+    pub gate: Arc<Mutex<()>>,
 }
-
-impl Host {
-    pub fn new(initial: &str, fixture: Option<Value>) -> Result<Self, String> {
-        let live = fixture.is_none();
-        Ok(Self {
-            live,
-            initial: initial.to_owned(),
-            fixture,
-            audio: AudioPlayer::default(),
-            awake: Awake::new(
-                live,
-                if live {
-                    Some(alloy::preferences::store_path()?)
-                } else {
-                    None
+struct Handler {
+    watcher: Arc<Mutex<Option<alloy::watch::RepositoryWatch>>>,
+    initial: String,
+    gate: Arc<Mutex<()>>,
+}
+impl ScriptViewExtension for GitExtension {
+    fn configure_runtime(&self, runtime: &mut UiRuntimeState) -> Result<(), String> {
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.audio").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: ["status", "toggle", "restart", "stop"]
+                        .into_iter()
+                        .map(|name| {
+                            (
+                                name.into(),
+                                CapabilityMethod {
+                                    input: ValueSchema::UiValue,
+                                    output: ValueSchema::UiValue,
+                                },
+                            )
+                        })
+                        .collect(),
                 },
-            )?,
-            clipboard_last: None,
-            gate: Arc::new(Mutex::new(())),
-            watcher: Arc::new(Mutex::new(None)),
-            image_loader: None,
-        })
-    }
+                crate::audio_player::AudioPlayer::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.awake").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "status".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "set_enabled".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                AwakeCapabilities::new(
+                    self.fixture.is_none(),
+                    if self.fixture.is_none() {
+                        Some(alloy::preferences::store_path()?)
+                    } else {
+                        None
+                    },
+                )?,
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.update").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "status".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "check".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "guard".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                UpdateCapabilities {
+                    disabled: self.fixture.is_some(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.clipboard").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([(
+                        "write".into(),
+                        CapabilityMethod {
+                            input: ValueSchema::UiValue,
+                            output: ValueSchema::Null,
+                        },
+                    )]),
+                },
+                ClipboardCapabilities {
+                    live: self.fixture.is_none(),
+                    last_written: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .assets
+            .register("preview", PreviewAssets)
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.boot").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([
+                        (
+                            "file_rows".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "project_rows".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::UiValue,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "shortcuts".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
+                            "state".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                    ]),
+                },
+                Boot(self.fixture.clone().unwrap_or(Value::Null)),
+            )
+            .map_err(|e| e.to_string())?;
 
-    pub fn set_image_loader(&mut self, loader: ImageLoader) {
-        self.image_loader = Some(loader);
-    }
-
-    pub fn awake_status(&self) -> alloy::awake::Status {
-        self.awake.monitor.status()
-    }
-
-    pub fn awake_set_enabled(&self, enabled: bool) -> Result<alloy::awake::Status, String> {
-        self.awake.set_enabled(enabled)
-    }
-
-    /// Records the text in fixtures; live apps also write the system clipboard.
-    pub fn clipboard_write(&mut self, text: &str) -> Result<(), String> {
-        if self.live {
-            write_system_clipboard(text)?;
-        }
-        self.clipboard_last = Some(text.to_owned());
-        Ok(())
-    }
-
-    pub fn clipboard_last(&self) -> Option<&str> {
-        self.clipboard_last.as_deref()
-    }
-
-    pub fn updater_set_blocked(&self, blocked: bool) {
-        if self.live {
-            crate::updater::set_blocked(blocked);
-        }
-    }
-
-    pub fn load_image(&self, asset: &str) -> Result<(), String> {
-        match &self.image_loader {
-            Some(loader) => loader(asset),
-            None => Ok(()),
-        }
-    }
-
-    pub fn spawn_parts(&self) -> TaskParts {
-        TaskParts {
-            initial: self.initial.clone(),
-            gate: self.gate.clone(),
-            watcher: self.watcher.clone(),
-        }
+        runtime
+            .capabilities
+            .register_async(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.git").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([(
+                        "execute".into(),
+                        CapabilityMethod {
+                            input: ValueSchema::UiValue,
+                            output: ValueSchema::UiValue,
+                        },
+                    )]),
+                },
+                Handler {
+                    watcher: Arc::new(Mutex::new(None)),
+                    initial: self.initial.clone(),
+                    gate: self.gate.clone(),
+                },
+            )
+            .map_err(|e| e.to_string())
     }
 }
-
-/// What a worker thread needs to run a Git task without the UI state.
-#[derive(Clone)]
-pub struct TaskParts {
-    pub initial: String,
-    pub gate: Gate,
-    pub watcher: Watcher,
-}
-
-impl TaskParts {
-    /// Runs one operation off the UI thread. File browsing must remain responsive while ACP
-    /// holds the mutation gate, and read-only summaries must not queue behind network work.
-    pub fn run(&self, data: Value) -> Result<Value, String> {
-        let op = data["op"].as_str().unwrap_or("");
-        if op == "select" {
-            return Ok(execute(&data, &self.initial).unwrap_or_else(|error| {
-                json!({"ok":false,"message":error,"snapshot":null,"document":null,"selection_id":data["selection_id"]})
-            }));
-        }
-        if matches!(
-            op,
-            "projects"
-                | "project_summaries"
-                | "open_file"
-                | "open_folder"
-                | "tree"
-                | "tree_preview"
-        ) {
-            return execute(&data, &self.initial);
-        }
-        let guard = self.gate.lock().map_err(|e| e.to_string())?;
-        if op == "watch" {
-            return self.watch(&data);
-        }
-        let output = match execute(&data, &self.initial) {
-            Ok(value) => value,
-            Err(error) => self.failure(&data, error),
-        };
-        drop(guard);
-        Ok(output)
-    }
-
-    fn watch(&self, data: &Value) -> Result<Value, String> {
-        let root = std::path::Path::new(data["root"].as_str().unwrap_or(""));
-        let mut current = self.watcher.lock().map_err(|e| e.to_string())?;
-        if current.as_ref().is_none_or(|w| w.root != root) {
-            *current = None;
-            *current = Some(alloy::watch::RepositoryWatch::new(&Repository::open(
-                data["root"].as_str().unwrap_or(""),
-            )?)?);
-        }
-        let revision = current
-            .as_ref()
-            .unwrap()
-            .revision(data["seen"].as_u64().unwrap_or(0))?;
-        let mut output = json!({"watch_root":data["root"],"watch_epoch":data["epoch"],"revision":revision,"update":null});
-        if revision.is_some() {
-            let mut refresh = data.clone();
-            refresh["op"] = json!("refresh");
-            output["update"] = execute(&refresh, &self.initial)?;
-        }
-        Ok(output)
-    }
-
-    /// Keep the user's context when an operation fails: the snapshot, the current document and
-    /// the merge message, so the UI can explain what went wrong without losing its place.
-    fn failure(&self, data: &Value, error: String) -> Value {
-        let repo = Repository::open(data["root"].as_str().unwrap_or("")).ok();
-        let snapshot = repo.as_ref().and_then(|r| r.snapshot().ok());
-        let document = repo.as_ref().zip(snapshot.as_ref()).and_then(|(r, s)| {
-            s.files
-                .iter()
-                .find(|f| f.conflict)
-                .or_else(|| {
-                    s.files
-                        .iter()
-                        .find(|f| f.path == data["path"].as_str().unwrap_or(""))
-                })
-                .or_else(|| s.files.first())
-                .and_then(|f| r.comparison_for_entry(f, false, true).ok())
-        });
-        let merge_message = repo
-            .as_ref()
-            .zip(snapshot.as_ref())
-            .filter(|(_, s)| s.merging)
-            .and_then(|(r, _)| r.merge_message().ok());
-        json!({ "ok": false, "message": error, "snapshot": snapshot, "document": document, "merge_message": merge_message })
+impl AsyncCapabilityHandler for Handler {
+    fn start(&mut self, _: &str, input: UiValue) -> Result<TaskWork, String> {
+        let data = from_ui(input);
+        let watcher = self.watcher.clone();
+        let initial = self.initial.clone();
+        let gate = self.gate.clone();
+        Ok(TaskWork::new(move || {
+            // File browsing must remain responsive while ACP holds the mutation gate.
+            if string(&data, "op") == "select" {
+                return Ok(to_ui(execute(&data, &initial).unwrap_or_else(|error| {
+                    json!({"ok":false,"message":error,"snapshot":null,"document":null,"selection_id":data["selection_id"]})
+                })));
+            }
+            // Read-only summaries must not queue behind ACP or network operations.
+            if matches!(
+                string(&data, "op"),
+                "projects"
+                    | "project_summaries"
+                    | "open_file"
+                    | "open_folder"
+                    | "tree"
+                    | "tree_preview"
+            ) {
+                return execute(&data, &initial).map(to_ui);
+            }
+            let _guard = gate.lock().map_err(|e| e.to_string())?;
+            if string(&data, "op") == "watch" {
+                let mut current = watcher.lock().map_err(|e| e.to_string())?;
+                let root = std::path::Path::new(string(&data, "root"));
+                if current.as_ref().is_none_or(|w| w.root != root) {
+                    *current = None;
+                    *current = Some(alloy::watch::RepositoryWatch::new(&Repository::open(
+                        string(&data, "root"),
+                    )?)?);
+                }
+                let revision = current
+                    .as_ref()
+                    .unwrap()
+                    .revision(data["seen"].as_u64().unwrap_or(0))?;
+                let mut output = json!({"watch_root":data["root"],"watch_epoch":data["epoch"],"revision":revision,"update":null});
+                if revision.is_some() {
+                    let mut refresh = data.clone();
+                    refresh["op"] = json!("refresh");
+                    output["update"] = execute(&refresh, &initial)?;
+                }
+                return Ok(to_ui(output));
+            }
+            let output = match execute(&data, &initial) {
+                Ok(value) => value,
+                Err(error) => {
+                    let repo = Repository::open(string(&data, "root")).ok();
+                    let snapshot = repo.as_ref().and_then(|r| r.snapshot().ok());
+                    let document = repo.as_ref().zip(snapshot.as_ref()).and_then(|(r, s)| {
+                        s.files
+                            .iter()
+                            .find(|f| f.conflict)
+                            .or_else(|| s.files.iter().find(|f| f.path == string(&data, "path")))
+                            .or_else(|| s.files.first())
+                            .and_then(|f| r.comparison_for_entry(f, false, true).ok())
+                    });
+                    let merge_message = repo
+                        .as_ref()
+                        .zip(snapshot.as_ref())
+                        .filter(|(_, s)| s.merging)
+                        .and_then(|(r, _)| r.merge_message().ok());
+                    json!({ "ok": false, "message": error, "snapshot": snapshot, "document": document, "merge_message": merge_message })
+                }
+            };
+            Ok(to_ui(output))
+        }))
     }
 }
-
-pub fn flag(v: &Value, key: &str) -> bool {
-    v[key].as_bool().unwrap_or(false)
-}
-
-pub fn string<'a>(v: &'a Value, key: &str) -> &'a str {
+fn string<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
-
+fn flag(v: &Value, key: &str) -> bool {
+    v[key].as_bool().unwrap_or(false)
+}
 fn model_settings(data: &Value, path: &std::path::Path) -> Result<Value, String> {
     let mut settings = alloy::projects::Projects::read(path)?;
     let name = string(data, "name");
@@ -257,8 +339,7 @@ fn load_pre_commit_settings() -> alloy::pre_commit::PreCommitSettings {
         .unwrap_or_default()
 }
 
-/// Every repository operation the UI can ask for, as JSON in and JSON out.
-pub fn execute(data: &Value, initial: &str) -> Result<Value, String> {
+fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     let op = string(data, "op");
     let path = string(data, "path");
     if op == "projects" || op == "project_summaries" {
@@ -715,12 +796,38 @@ pub fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     }
     Ok(result)
 }
+pub(crate) fn to_ui(value: Value) -> UiValue {
+    match value {
+        Value::Null => UiValue::Null,
+        Value::Bool(v) => UiValue::Bool(v),
+        Value::Number(v) => match v.as_i64() {
+            Some(n) => UiValue::Integer(n),
+            None => UiValue::Float(v.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(v) => UiValue::String(v),
+        Value::Array(v) => UiValue::Array(v.into_iter().map(to_ui).collect()),
+        Value::Object(v) => UiValue::Map(v.into_iter().map(|(k, v)| (k, to_ui(v))).collect()),
+    }
+}
+fn from_ui(value: UiValue) -> Value {
+    match value {
+        UiValue::Null => Value::Null,
+        UiValue::Bool(v) => json!(v),
+        UiValue::Integer(v) => json!(v),
+        UiValue::Float(v) => json!(v),
+        UiValue::String(v) => json!(v),
+        UiValue::Array(v) => Value::Array(v.into_iter().map(from_ui).collect()),
+        UiValue::Map(v) => Value::Object(v.into_iter().map(|(k, v)| (k, from_ui(v))).collect()),
+        _ => Value::Null,
+    }
+}
 
-pub struct Awake {
+struct Boot(Value);
+struct AwakeCapabilities {
     monitor: alloy::awake::Monitor,
     preferences_path: Option<std::path::PathBuf>,
 }
-impl Awake {
+impl AwakeCapabilities {
     fn new(live: bool, preferences_path: Option<std::path::PathBuf>) -> Result<Self, String> {
         let enabled = match &preferences_path {
             Some(path) => alloy::preferences::Preferences::read(path)?.keep_awake,
@@ -733,15 +840,29 @@ impl Awake {
             preferences_path,
         })
     }
-    fn set_enabled(&self, enabled: bool) -> Result<alloy::awake::Status, String> {
-        if let Some(path) = &self.preferences_path {
-            let mut preferences = alloy::preferences::Preferences::read(path)?;
-            preferences.keep_awake = enabled;
-            preferences
-                .save(path)
-                .map_err(|e| format!("无法保存保持唤醒设置：{e}"))?;
-        }
-        Ok(self.monitor.set_enabled(enabled))
+}
+impl CapabilityHandler for AwakeCapabilities {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        let status = match method {
+            "status" => self.monitor.status(),
+            "set_enabled" => match input {
+                UiValue::Bool(enabled) => {
+                    if let Some(path) = &self.preferences_path {
+                        let mut preferences = alloy::preferences::Preferences::read(path)?;
+                        preferences.keep_awake = enabled;
+                        preferences
+                            .save(path)
+                            .map_err(|e| format!("无法保存保持唤醒设置：{e}"))?;
+                    }
+                    self.monitor.set_enabled(enabled)
+                }
+                _ => return Err("Expected keep-awake checkbox value".into()),
+            },
+            _ => return Err("Unknown keep-awake method".into()),
+        };
+        Ok(to_ui(
+            serde_json::to_value(status).map_err(|e| e.to_string())?,
+        ))
     }
 }
 
@@ -754,26 +875,65 @@ mod awake_preferences_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings/preferences.json");
         for enabled in [true, false] {
-            let awake = Awake::new(false, Some(path.clone())).unwrap();
+            let mut awake = AwakeCapabilities::new(false, Some(path.clone())).unwrap();
             assert_eq!(awake.monitor.status().enabled, !enabled);
-            awake.set_enabled(enabled).unwrap();
+            awake.call("set_enabled", UiValue::Bool(enabled)).unwrap();
             drop(awake);
-            let restored = Awake::new(false, Some(path.clone())).unwrap();
+            let restored = AwakeCapabilities::new(false, Some(path.clone())).unwrap();
             assert_eq!(restored.monitor.status().enabled, enabled);
             assert!(!restored.monitor.status().active);
         }
         // UI fixtures stay isolated from user preferences.
-        assert!(!Awake::new(false, None).unwrap().monitor.status().enabled);
+        assert!(
+            !AwakeCapabilities::new(false, None)
+                .unwrap()
+                .monitor
+                .status()
+                .enabled
+        );
     }
 
     #[test]
     fn failed_save_does_not_change_checkbox_state() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings/preferences.json");
-        let awake = Awake::new(false, Some(path.clone())).unwrap();
+        let mut awake = AwakeCapabilities::new(false, Some(path.clone())).unwrap();
         std::fs::write(path.parent().unwrap(), "blocks directory creation").unwrap();
-        assert!(awake.set_enabled(true).is_err());
+        assert!(awake.call("set_enabled", UiValue::Bool(true)).is_err());
         assert!(!awake.monitor.status().enabled);
+    }
+}
+impl CapabilityHandler for Boot {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if method == "file_rows" {
+            return Ok(to_ui(alloy::projects::file_rows(&from_ui(input))));
+        }
+        if method == "project_rows" {
+            let UiValue::Array(mut projects) = input else {
+                return Err("Expected project array".into());
+            };
+            for project in &mut projects {
+                if let UiValue::Map(fields) = project {
+                    if let Some(UiValue::String(root)) = fields.get("root") {
+                        fields.insert("key".into(), UiValue::String(format!("project-{root}")));
+                    }
+                }
+            }
+            return Ok(UiValue::Array(projects));
+        }
+        Ok(to_ui(if method == "shortcuts" {
+            crate::shortcuts::catalog()
+        } else {
+            self.0.clone()
+        }))
+    }
+}
+
+struct PreviewAssets;
+impl gpui_rhai::AssetProvider for PreviewAssets {
+    fn load(&self, name: &str) -> Result<gpui_rhai::AssetData, String> {
+        let (mime_type, bytes) = alloy::preview::load_asset(name)?;
+        Ok(gpui_rhai::AssetData { mime_type, bytes })
     }
 }
 
@@ -821,13 +981,43 @@ mod merge_tests {
     }
 }
 
+struct UpdateCapabilities {
+    disabled: bool,
+}
+impl CapabilityHandler for UpdateCapabilities {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if self.disabled {
+            return Ok(to_ui(json!({"available":false,"can_check":false})));
+        }
+        match method {
+            "status" => Ok(to_ui(
+                json!({"available":crate::updater::available(),"can_check":crate::updater::can_check()}),
+            )),
+            "guard" => {
+                crate::updater::set_blocked(flag(&from_ui(input), "blocked"));
+                Ok(UiValue::Null)
+            }
+            "check" => {
+                crate::updater::check()?;
+                Ok(UiValue::Null)
+            }
+            _ => Err("Unknown update action".into()),
+        }
+    }
+}
+
+struct ClipboardCapabilities {
+    live: bool,
+    last_written: Option<String>,
+}
+
 fn write_system_clipboard(text: &str) -> Result<(), String> {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
     let mut child = Command::new("/usr/bin/pbcopy")
-        .env("LC_TYPE", "UTF-8")
+        .env("LC_CTYPE", "UTF-8")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -852,15 +1042,44 @@ fn write_system_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+impl CapabilityHandler for ClipboardCapabilities {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if method != "write" {
+            return Err("Unknown clipboard action".into());
+        }
+        let UiValue::String(text) = input else {
+            return Err("Expected clipboard text".into());
+        };
+        if self.live {
+            write_system_clipboard(&text)?;
+        }
+        self.last_written = Some(text);
+        Ok(UiValue::Null)
+    }
+}
+
 #[cfg(test)]
 mod clipboard_tests {
     use super::*;
 
     #[test]
     fn non_live_clipboard_records_text_without_touching_system() {
-        let mut host = Host::new("", Some(json!({"ok":true}))).unwrap();
-        host.clipboard_write("提交前检查未通过\nline 2").unwrap();
-        assert_eq!(host.clipboard_last(), Some("提交前检查未通过\nline 2"));
+        let mut clipboard = ClipboardCapabilities {
+            live: false,
+            last_written: None,
+        };
+        assert_eq!(
+            clipboard
+                .call("write", UiValue::String("提交前检查未通过\nline 2".into()))
+                .unwrap(),
+            UiValue::Null
+        );
+        assert_eq!(
+            clipboard.last_written.as_deref(),
+            Some("提交前检查未通过\nline 2")
+        );
+        assert!(clipboard.call("write", UiValue::Null).is_err());
+        assert!(clipboard.call("read", UiValue::String("x".into())).is_err());
     }
 }
 
@@ -947,92 +1166,4 @@ mod model_settings_tests {
                 .is_empty()
         );
     }
-}
-
-/// Typed view of a `projects` file row, as `alloy::projects::file_rows` projects it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileRow {
-    Group {
-        group: String,
-        count: usize,
-        total: usize,
-        mixed: bool,
-        folded: bool,
-        #[serde(default)]
-        paths: Option<Vec<String>>,
-    },
-    File {
-        file: alloy::git::FileEntry,
-        included: bool,
-        mixed: bool,
-    },
-}
-
-pub fn file_rows(
-    files: &[alloy::git::FileEntry],
-    checked: &BTreeMap<String, bool>,
-    partial: &BTreeSet<String>,
-    collapsed: &BTreeMap<String, bool>,
-    filter: &str,
-) -> Vec<FileRow> {
-    let value = alloy::projects::file_rows(&json!({
-        "files": files, "checked": checked, "partial": partial, "collapsed": collapsed, "filter": filter
-    }));
-    value
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .map(|row| match row["kind"].as_str() {
-                    Some("file") => FileRow::File {
-                        file: serde_json::from_value(row["file"].clone()).unwrap(),
-                        included: row["included"] == json!(true),
-                        mixed: row["mixed"] == json!(true),
-                    },
-                    _ => FileRow::Group {
-                        group: row["group"].as_str().unwrap_or_default().to_owned(),
-                        count: row["count"].as_u64().unwrap_or(0) as usize,
-                        total: row["total"].as_u64().unwrap_or(0) as usize,
-                        mixed: row["mixed"] == json!(true),
-                        folded: row["folded"] == json!(true),
-                        paths: None,
-                    },
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Paths of one visible group, for its group checkbox.
-pub fn group_paths(files: &[alloy::git::FileEntry], group: &str, filter: &str) -> Vec<String> {
-    alloy::projects::file_rows(&json!({"files": files, "group": group, "filter": filter}))
-        .as_array()
-        .map(|paths| {
-            paths
-                .iter()
-                .filter_map(|p| p.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Project list rows: each overview plus the stable key its row is known by.
-#[derive(Clone, Debug)]
-pub struct ProjectRow {
-    pub key: String,
-    pub overview: alloy::projects::Overview,
-}
-
-pub fn project_rows(projects: &[alloy::projects::Overview]) -> Vec<ProjectRow> {
-    projects
-        .iter()
-        .map(|p| ProjectRow {
-            key: format!("project-{}", p.root),
-            overview: p.clone(),
-        })
-        .collect()
-}
-
-pub fn committed_paths(value: &Value) -> Option<BTreeSet<String>> {
-    serde_json::from_value(value.clone()).ok()
 }

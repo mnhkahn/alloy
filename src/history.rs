@@ -13,7 +13,7 @@ pub struct Commit {
     pub date: String,
     pub subject: String,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoryPage {
     pub commits: Vec<Commit>,
     pub has_more: bool,

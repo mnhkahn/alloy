@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+sh scripts/prepare-dependency.sh
 sh scripts/prepare-sparkle.sh
 profile="${1:-release}"
 version=$(python3 scripts/bundle-info.py --version "${2:-}")

@@ -28,17 +28,29 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
+        working-directory: alloy
         shell: bash
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_TERM_COLOR: always
     steps:
+      # Match release.yml's sibling layout, dependency revision and patches.
       - uses: actions/checkout@v4
         with:
+          path: alloy
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: eddix/gpui-rhai
+          ref: d87ebb9f781ecaaa53e265d39b9cacc7ded07f25
+          path: gpui-rhai
+          persist-credentials: false
+      - name: Prepare pinned GUI dependency
+        run: sh scripts/prepare-dependency.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: alloy
           shared-key: macos-release-${{ matrix.arch }}
       - name: Warm optimized release dependencies
         run: cargo build --release --locked

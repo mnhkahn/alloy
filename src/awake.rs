@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
@@ -22,7 +22,7 @@ pub struct Agent {
     pub source: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Status {
     pub enabled: bool,
     pub active: bool,

@@ -98,7 +98,7 @@ fn command(dir: &Path, args: &[&str]) -> Result<String> {
     text(run(dir, args, None)?)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileEntry {
     pub path: String,
     pub old_path: String,

@@ -1,7 +1,7 @@
 //! Quick release tagging: s/m/l bumps from the highest stable version tag
 //! across the local repository and the selected remote, mirroring xiaoli /tag.
 use crate::git::Repository;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,7 +104,7 @@ fn render(version: Version<'_>) -> String {
     )
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct TagPreview {
     pub base: String,
     pub versions: BTreeMap<String, String>,

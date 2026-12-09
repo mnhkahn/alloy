@@ -1,14 +1,17 @@
 # Alloy
 
-A macOS Git workspace built with [Rune](https://github.com/anomalyco/rune). Inspect complete diffs, edit the working tree, and resolve conflicts in one window.
+A macOS Git workspace built with [gpui-rhai](https://github.com/eddix/gpui-rhai). Inspect complete diffs, edit the working tree, and resolve conflicts in one window.
 
 ## Run
 
-Requires macOS, Git, Xcode Command Line Tools, and Rust 1.95 or newer:
+Requires macOS, Git, Xcode Command Line Tools, and Rust 1.95 or newer. Keep Alloy and gpui-rhai as sibling directories:
 
 ```sh
+git clone https://github.com/eddix/gpui-rhai.git
+git -C gpui-rhai checkout d87ebb9f781ecaaa53e265d39b9cacc7ded07f25
 git clone https://github.com/mnhkahn/alloy.git
 cd alloy
+sh scripts/prepare-dependency.sh
 cargo run -- /absolute/path/to/a/repository
 ```
 
@@ -23,7 +26,7 @@ scripts/package.sh debug       # faster local development bundle
 
 ## Release build cache
 
-The `Warm macOS release cache` workflow builds optimized dependencies for Apple Silicon and Intel on each default-branch push, or when run manually on that branch. It uses the same Rust toolchain, macOS deployment target and architecture-specific shared cache keys as the Release workflow. Release tag builds restore this cache without saving another tag-scoped copy.
+The `Warm macOS release cache` workflow builds optimized dependencies for Apple Silicon and Intel on each default-branch push, or when run manually on that branch. It uses the same sibling checkout layout, pinned `gpui-rhai` revision, patches, Rust toolchain, macOS deployment target and architecture-specific shared cache keys as the Release workflow. Release tag builds restore this cache without saving another tag-scoped copy.
 
 After enabling this workflow, let both architecture jobs finish on the default branch before pushing the next release tag. The first warm-up is a full build and adds default-branch CI usage. Later releases can reuse compiled dependencies; Alloy itself still recompiles, and dependency or toolchain changes can require rebuilding dependencies. Release optimization settings remain unchanged. Actual release timings depend on cache hits and runner performance.
 
@@ -75,9 +78,12 @@ The SVG places `<metadata id="wiring">` directly under the root. Its JSON contai
 ## Structure
 
 - `src/git.rs`: Git adapter, file guards, change blocks and conflict resolution; no UI dependencies.
-- `src/ui/`: Rune front end, state machine (`model.rs`), background host services (`host.rs`), and views.
-- `src/main.rs`: launch options, CLI flags and shortcuts.
+- `src/bridge.rs`: serialized background capabilities connecting Git to Rhai.
+- `ui/main.rhai`: application state, layout, draft lifecycle and actions.
+- `src/main.rs`: embedded components, host setup and shortcuts.
 - `tests/git_workflows.rs`: real temporary repositories, including local remotes and merge conflicts.
+
+The sibling path dependencies intentionally use your local gpui-rhai checkout. CI pins the revision above; application builds embed all Rhai sources and do not need that checkout at runtime.
 
 ## IntelliJ interaction alignment
 
@@ -92,6 +98,8 @@ Remaining differences: editable text directly inside the diff pane; individual-l
 In exact comparison mode, the middle gutter provides `»` (restore the HEAD block into the draft) and a checkbox (stage/unstage that block immediately). File/group checkboxes stage complete working-tree changes; mixed file checkboxes indicate staged and unstaged changes. Hidden whitespace changes cannot be selected through a filtered comparison: choose **Do not ignore** first. Newly added files use the whole-file checkbox.
 
 Block staging updates a temporary copy of the index under Git’s index lock, then publishes it atomically. Working-tree files and unrelated staged entries are preserved. Refreshes reconstruct block checkbox states from HEAD, index and working-tree contents. Stale selections and staged content not representable by the visible blocks are rejected; use the whole-file checkbox in those cases. Additions, deletions, renames and non-text files use whole-file staging.
+
+`patches/gpui-rhai-hunk-controls.patch` extends the pinned gpui-rhai checkout with opt-in `hunk_controls`, `show_hunk_controls` and `on_hunk_action`. The controls share the native virtualized row layout and emit source-checked callbacks. `patches/gpui-rhai-menu-focus.patch` keeps virtual menu labels from sharing their container’s native focus handle, preventing an accessibility crash when selecting an ACP agent. The same document patch adds native mouse and keyboard text selection to diff/code viewers. `scripts/prepare-dependency.sh` applies these patches idempotently and refuses incompatible changes; the packaging script and CI run it automatically. The sibling gpui-rhai checkout therefore contains a small local modification.
 
 Toolbar shortcuts (also printed on the buttons): Refresh `⌘⌥Y`, Fetch `⌘⌥F`, Pull `⌘T`, Push `⌘⇧K`, Tag `⌘⌥T`. Pull/Push open the same confirmation from either the button or keyboard; Tag opens the version-selection flow. It uses the highest stable numeric version across local and remote tags and preserves its prefix, including custom prefixes made of ASCII letters, digits, hyphens and underscores (for example `ease-v0.2.1` → `ease-v0.2.2` for s, `ease-v0.3.0` for m, or `ease-v1.0.0` for l). Equal versions prefer a custom prefix, then `v`, `V`, and no prefix; multiple custom prefixes use lexical order to break ties. Fetch and Tag use Alloy-specific bindings. Shortcut labels and bindings share one catalog; `⌘⇧A` lists the actions.
 
