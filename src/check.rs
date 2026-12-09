@@ -52,6 +52,7 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
             })
         })),
         gate: Arc::new(Mutex::new(())),
+        menu_actions: None,
     }
     .configure_runtime(&mut runtime)?;
     AppManifest::new(ModuleId::parse("main").unwrap())
@@ -66,6 +67,8 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .with_capability("alloy.audio", "*")
         .map_err(error)?
         .with_capability("alloy.theme", "*")
+        .map_err(error)?
+        .with_capability("alloy.menu", "*")
         .map_err(error)?
         .with_capability("alloy.git", "*")
         .map_err(error)?

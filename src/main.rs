@@ -31,6 +31,7 @@ fn ui_assets() -> Vec<(String, gpui_rhai::AssetData)> {
 fn prepare(
     initial: String,
     fixture: Option<serde_json::Value>,
+    menu_actions: Option<bridge::MenuActionQueue>,
 ) -> Result<gpui_rhai::PreparedScriptView, gpui_rhai::ScriptViewError> {
     let entry = ModuleId::parse("main").unwrap();
     let mut sources = BTreeMap::from([(entry.clone(), include_str!("../ui/main.rhai").into())]);
@@ -69,6 +70,8 @@ fn prepare(
         .unwrap()
         .with_capability("alloy.theme", "*")
         .unwrap()
+        .with_capability("alloy.menu", "*")
+        .unwrap()
         .with_capability("alloy.git", "*")
         .unwrap();
     let mut view = EmbeddedScriptView::new(
@@ -83,6 +86,7 @@ fn prepare(
         initial,
         fixture,
         gate: Arc::new(Mutex::new(())),
+        menu_actions,
     });
     for &(key, action, _, _, _) in shortcuts::SHORTCUTS {
         view = view.key_binding(
@@ -191,7 +195,8 @@ fn main() {
         eprintln!("Alloy UI: {error}");
         std::process::exit(1);
     }
-    match prepare(initial, fixture) {
+    let menu_actions = (!check).then(bridge::MenuActionQueue::default);
+    match prepare(initial, fixture, menu_actions.clone()) {
         Ok(prepared) if check => {
             drop(prepared);
             println!("Alloy UI prepared successfully");
@@ -199,8 +204,13 @@ fn main() {
         Ok(prepared) => {
             if let Err(error) = ScriptApplication::new(prepared)
                 .window_size(1440.0, 900.0)
-                .window_options(|mut options, cx| {
+                .window_options(move |mut options, cx| {
                     app_icon::install();
+                    if let Some(queue) = menu_actions {
+                        cx.on_action(move |action: &DispatchScriptAction, _| {
+                            queue.push(action.id.clone());
+                        });
+                    }
                     cx.set_menus(app_menus());
                     updater::start();
                     if let Some(titlebar) = options.titlebar.as_mut() {
@@ -234,7 +244,7 @@ fn main() {
 mod tests {
     #[test]
     fn ui_prepares() {
-        super::prepare(String::new(), None).unwrap();
+        super::prepare(String::new(), None, None).unwrap();
         super::check::check(None).unwrap();
     }
 }

@@ -278,6 +278,7 @@ fn init(ctx) {
     let themes = ctx.call_capability("alloy.theme","catalog",()); ctx.set_state("themes",themes);
     for t in themes { ctx.register_action(t.action,Fn("select_theme_action").curry(t.id)); }
     apply_theme(ctx,ctx.call_capability("alloy.theme","get",()));
+    ctx.start_task("alloy.menu","next",(),Fn("menu_action_received"),Fn("menu_action_failed"));
     ctx.set_close_handler(Fn("closing"));
     ctx.set_state("projects_loading",true);ctx.start_task("alloy.git","execute",#{op:"projects"},Fn("projects_loaded"),Fn("projects_failed"));
     let fixture = ctx.call_capability("alloy.boot", "state", ());
@@ -418,6 +419,13 @@ fn select_theme(ctx, id) {
     }
 }
 fn select_theme_action(id, ctx, payload) {select_theme(ctx,id);}
+fn menu_action_received(ctx, id) {
+    if id != () && id != "" {
+        try { ctx.dispatch_action(id, ()); } catch (ignored) {}
+        ctx.start_task("alloy.menu","next",(),Fn("menu_action_received"),Fn("menu_action_failed"));
+    }
+}
+fn menu_action_failed(ctx, error) {}
 fn acp_agent_list(ctx) {let agents=ctx.get_state("acp_agents");if agents==() {[]} else {agents}}
 fn direct_model_list(ctx) {let models=ctx.get_state("direct_models");if models==() {[]} else {models}}
 fn sync_pre_commit_repo_input(ctx) {

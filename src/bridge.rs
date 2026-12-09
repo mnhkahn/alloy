@@ -9,10 +9,54 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[derive(Clone, Default)]
+pub struct MenuActionQueue {
+    inner: Arc<(
+        Mutex<std::collections::VecDeque<String>>,
+        std::sync::Condvar,
+    )>,
+}
+impl MenuActionQueue {
+    pub fn push(&self, action: String) {
+        let (lock, cvar) = &*self.inner;
+        if let Ok(mut queue) = lock.lock() {
+            queue.push_back(action);
+            cvar.notify_one();
+        }
+    }
+    fn wait_pop(&self) -> String {
+        let (lock, cvar) = &*self.inner;
+        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(action) = queue.pop_front() {
+                return action;
+            }
+            queue = cvar.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+struct MenuActionHandler {
+    queue: Option<MenuActionQueue>,
+}
+impl AsyncCapabilityHandler for MenuActionHandler {
+    fn start(&mut self, method: &str, _input: UiValue) -> Result<TaskWork, String> {
+        if method != "next" {
+            return Err(format!("Unknown menu method: {method}"));
+        }
+        let queue = self.queue.clone();
+        Ok(TaskWork::new(move || match queue {
+            Some(queue) => Ok(UiValue::String(queue.wait_pop())),
+            None => Ok(UiValue::Null),
+        }))
+    }
+}
+
 pub struct GitExtension {
     pub initial: String,
     pub fixture: Option<Value>,
     pub gate: Arc<Mutex<()>>,
+    pub menu_actions: Option<MenuActionQueue>,
 }
 struct Handler {
     watcher: Arc<Mutex<Option<alloy::watch::RepositoryWatch>>>,
@@ -111,6 +155,25 @@ impl ScriptViewExtension for GitExtension {
                 } else {
                     None
                 })?,
+            )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register_async(
+                CapabilityDescriptor {
+                    id: CapabilityId::parse("alloy.menu").map_err(|e| e.to_string())?,
+                    version: semver::Version::new(1, 0, 0),
+                    methods: BTreeMap::from([(
+                        "next".into(),
+                        CapabilityMethod {
+                            input: ValueSchema::Null,
+                            output: ValueSchema::UiValue,
+                        },
+                    )]),
+                },
+                MenuActionHandler {
+                    queue: self.menu_actions.clone(),
+                },
             )
             .map_err(|e| e.to_string())?;
         runtime
