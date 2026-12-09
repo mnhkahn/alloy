@@ -63,6 +63,28 @@ impl Host {
         self.awake.set_enabled(enabled)
     }
 
+    pub fn theme(&self) -> String {
+        if !self.live {
+            return super::theme::DEFAULT_THEME.to_owned();
+        }
+        alloy::preferences::store_path()
+            .and_then(|path| alloy::preferences::Preferences::read(&path))
+            .map(|prefs| super::theme::normalize(&prefs.theme).to_owned())
+            .unwrap_or_else(|_| super::theme::DEFAULT_THEME.to_owned())
+    }
+
+    pub fn set_theme(&self, theme: &str) {
+        if !self.live {
+            return;
+        }
+        if let Ok(path) = alloy::preferences::store_path()
+            && let Ok(mut prefs) = alloy::preferences::Preferences::read(&path)
+        {
+            prefs.theme = super::theme::normalize(theme).to_owned();
+            let _ = prefs.save(&path);
+        }
+    }
+
     /// Records the text in fixtures; live apps also write the system clipboard.
     pub fn clipboard_write(&mut self, text: &str) -> Result<(), String> {
         if self.live {

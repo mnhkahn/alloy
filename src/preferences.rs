@@ -9,6 +9,8 @@ use std::{
 pub struct Preferences {
     #[serde(default)]
     pub keep_awake: bool,
+    #[serde(default)]
+    pub theme: String,
 }
 
 pub fn store_path() -> Result<PathBuf, String> {

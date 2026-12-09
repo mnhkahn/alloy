@@ -388,12 +388,13 @@ fn provider_selector(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
 fn commit_actions(k: &Kit, enabled: bool) -> El {
     row()
         .key("commit-actions")
+        .w_full()
         .gap(4.0)
         .items_center()
         .child(
             Button::new("Commit")
                 .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::Small)
                 .disabled(!enabled)
                 .on_press(|ui: &mut Ui| ui.ai_commit())
                 .build(k)
@@ -402,7 +403,7 @@ fn commit_actions(k: &Kit, enabled: bool) -> El {
         .child(
             Button::new("Commit and Push")
                 .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::Small)
                 .disabled(!enabled)
                 .on_press(|ui: &mut Ui| ui.ai_commit_push())
                 .build(k)
@@ -411,7 +412,7 @@ fn commit_actions(k: &Kit, enabled: bool) -> El {
         .child(
             Button::new("Commit, Push & Tag")
                 .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::Small)
                 .disabled(!enabled)
                 .on_press(|ui: &mut Ui| ui.ai_commit_tag())
                 .build(k)

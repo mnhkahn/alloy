@@ -218,9 +218,9 @@ fn diff_view(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
                 |ui: &Ui| &ui.history_diff,
                 |ui: &mut Ui| &mut ui.history_diff,
             )
+            .key("history-diff")
             .scroll_bar(true)
             .build(ui, k)
-            .key("history-diff")
             .w_full()
             .grow(1.0)
             .min_h(0.0)

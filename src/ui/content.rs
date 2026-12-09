@@ -379,6 +379,7 @@ pub fn view(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
                     .width(None)
                     .build(k)
                     .key(format!("added-{}", d.path))
+                    .w_full()
                     .grow(1.0)
                     .min_h(0.0)
                     .min_w(0.0),
@@ -469,16 +470,22 @@ pub fn path_bar(
 ) -> El {
     let t = Tones::new(k);
     let root = ui.snapshot().map(|s| s.root.clone()).unwrap_or_default();
-    let label = if old_path.is_empty() {
-        format!("{root}/{path}")
+    let full_path = if root.is_empty() {
+        path.to_owned()
     } else {
-        format!("{root}/{old_path} → {root}/{path}")
+        format!("{root}/{path}")
+    };
+    let label = if old_path.is_empty() {
+        full_path.clone()
+    } else {
+        format!("{root}/{old_path} → {full_path}")
     };
     let trigger = text(label.clone())
         .font(k.ty.mono)
         .color(t.muted)
         .min_w(0.0)
-        .truncate();
+        .truncate()
+        .selectable(true);
     let shown = tooltip(
         k,
         layer,
@@ -493,9 +500,17 @@ pub fn path_bar(
         .h(26.0)
         .min_w(0.0)
         .px(10.0)
+        .gap(8.0)
         .items_center()
         .fill(t.raised)
         .child(shown.grow(1.0).min_w(0.0))
+        .child(flat_button(
+            k,
+            format!("{key}-copy"),
+            "Copy",
+            !full_path.is_empty(),
+            move |ui: &mut Ui| ui.copy_path(&full_path),
+        ))
 }
 
 fn diff_view(ui: &Ui, k: &Kit, d: &alloy::git::Document) -> El {
@@ -525,14 +540,16 @@ fn diff_view(ui: &Ui, k: &Kit, d: &alloy::git::Document) -> El {
             );
     }
     let diff = rune_kit::diff::DiffView::new(|ui: &Ui| &ui.diff, |ui: &mut Ui| &mut ui.diff)
+        .key("active-diff")
         .annotation(move |ui: &Ui, a: &Annotation| hunk_control(ui, &kc, a, revision))
         .scroll_bar(true)
         .build(ui, k)
-        .key("active-diff")
+        .w_full()
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0);
     col()
+        .w_full()
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)

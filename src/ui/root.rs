@@ -12,7 +12,7 @@ pub fn view(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         return settings::view(ui, k, layer);
     }
     let snapshot = ui.snapshot();
-    let mut body = col().key("body").grow(1.0).min_h(0.0).min_w(0.0);
+    let mut body = col().key("body").w_full().grow(1.0).min_h(0.0).min_w(0.0);
     if snapshot.is_none() {
         body = body.child(welcome(ui, k));
     } else if ui.tree_mode {
@@ -20,7 +20,7 @@ pub fn view(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     } else if ui.log_mode {
         body = body.child(history::view(ui, k, layer));
     } else {
-        let mut work = row().key("work").grow(1.0).min_h(0.0).min_w(0.0);
+        let mut work = row().key("work").w_full().grow(1.0).min_h(0.0).min_w(0.0);
         if ui.sidebar_visible {
             work = work.child(sidebar::view(ui, k, layer));
         }
@@ -69,13 +69,6 @@ fn header(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(awake::checkbox(ui, k, layer))
-                .child(button(
-                    k,
-                    "open-settings",
-                    "Settings",
-                    true,
-                    |ui: &mut Ui| ui.acp_page_open(),
-                ))
                 .child(selected(
                     k,
                     "toggle-log",
@@ -151,36 +144,15 @@ mod awake {
     pub fn checkbox(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         let checked = ui.awake_enabled;
         let agents = ui.awake_agents.len();
-        let box_ = text(if checked { "✓" } else { "" })
-            .key("keep-awake-checkbox")
-            .font(k.ty.small)
-            .color(if checked {
-                k.c.text_inverse
-            } else {
-                k.c.text_base
-            })
-            .w(14.0)
-            .h(14.0)
-            .center()
-            .radius(3.0)
-            .border(
-                1.0,
-                if checked {
-                    k.c.text_base
-                } else {
-                    k.c.border_strong
-                },
-            )
-            .fill(if checked {
-                k.c.text_base
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .role("checkbox")
-            .label("Agent 工作时保持唤醒")
-            .checked(checked)
-            .focusable(true)
-            .on_press(|ui: &mut Ui| ui.awake_toggle());
+        let box_ = check_box(
+            k,
+            "keep-awake-checkbox",
+            "Agent 工作时保持唤醒",
+            checked,
+            false,
+            true,
+            |ui: &mut Ui| ui.awake_toggle(),
+        );
         let trigger = row()
             .key("awake-trigger")
             .role("button")
@@ -208,20 +180,24 @@ mod awake {
                     .fill(k.c.bg_base),
             )
             .child(text("▾").font(k.ty.small).color(k.c.text_muted));
-        Popover::new("awake-agents")
+        let popover = Popover::new("awake-agents")
             .trigger(trigger)
             .child(menu(ui, k))
             .open(ui.awake_open)
             .placement(Placement::Bottom)
+            .padding(0.0)
             .on_close(|ui: &mut Ui| ui.awake_open_changed(false))
-            .build(k, layer)
+            .build(k, layer);
+        row()
             .key("keep-awake")
             .h(24.0)
+            .px(6.0)
             .gap(6.0)
             .items_center()
             .radius(3.0)
             .fill(k.c.surface_raised)
             .child(box_)
+            .child(popover)
     }
 
     /// The working-agent list under the keep-awake control.
@@ -331,9 +307,9 @@ fn path_bar(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .open(ui.projects_open)
         .placement(Placement::BottomStart)
         .width(960.0)
+        .padding(0.0)
         .on_close(|ui: &mut Ui| ui.projects_toggle(false))
-        .build(k, layer)
-        .key("projects");
+        .build(k, layer);
     let detail = match snapshot {
         None => "Choose or add a repository".to_owned(),
         Some(s) => s.root.clone(),
@@ -346,7 +322,7 @@ fn path_bar(ui: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(6.0)
         .items_center()
         .child(dropdown)
-        .child(small(k, detail).grow(1.0).min_w(0.0).truncate())
+        .child(small(k, detail).grow(1.0).min_w(0.0).truncate().selectable(true))
         .child(button(
             k,
             "add-project",

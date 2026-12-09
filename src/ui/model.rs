@@ -328,6 +328,7 @@ pub struct AppState {
     pub committed_paths: Option<BTreeSet<String>>,
     pub operation_error: String,
     pub operation_error_copied: bool,
+    pub theme: String,
     pub sensitive_review: Option<SensitiveReview>,
     pub busy: bool,
     pub ai_running: bool,
@@ -363,6 +364,7 @@ fn merge_extra(data: &mut Value, extra: Value) {
 
 impl AppState {
     pub fn new(host: Host) -> Self {
+        let theme = host.theme();
         Self {
             host,
             tasks: VecDeque::new(),
@@ -468,6 +470,7 @@ impl AppState {
             committed_paths: None,
             operation_error: String::new(),
             operation_error_copied: false,
+            theme,
             sensitive_review: None,
             busy: false,
             ai_running: false,
@@ -1358,6 +1361,20 @@ impl AppState {
         } else {
             self.status(format!("Cannot refresh projects: {error}"));
         }
+    }
+    pub fn copy_path(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        match self.host.clipboard_write(path) {
+            Ok(()) => self.status(format!("已复制路径：{path}")),
+            Err(error) => self.status(format!("复制失败：{error}")),
+        }
+    }
+    pub fn theme_change(&mut self, value: &str) {
+        let next = super::theme::normalize(value).to_owned();
+        self.theme = next.clone();
+        self.host.set_theme(&next);
     }
     pub fn projects_toggle(&mut self, open: bool) {
         // The cached list opens immediately; the timer owns background refreshes.

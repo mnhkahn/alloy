@@ -4,7 +4,9 @@ mod native {
     unsafe extern "C" {
         pub fn alloy_updater_start() -> i32;
         pub fn alloy_updater_available() -> i32;
+        #[allow(dead_code)]
         pub fn alloy_updater_can_check() -> i32;
+        #[allow(dead_code)]
         pub fn alloy_updater_check() -> i32;
         pub fn alloy_updater_set_blocked(blocked: i32);
     }
@@ -23,6 +25,7 @@ pub fn available() -> bool {
     #[cfg(not(target_os = "macos"))]
     false
 }
+#[allow(dead_code)]
 pub fn can_check() -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -31,6 +34,7 @@ pub fn can_check() -> bool {
     #[cfg(not(target_os = "macos"))]
     false
 }
+#[allow(dead_code)]
 pub fn check() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if unsafe { native::alloy_updater_check() != 0 } {

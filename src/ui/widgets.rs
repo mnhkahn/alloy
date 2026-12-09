@@ -1,6 +1,8 @@
 //! Small shared pieces of chrome: compact buttons, the staging checkbox, dropdowns and tooltips.
 use rune::{Color, El, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Placement, Select, SelectOption, Tooltip};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Kit, Placement, Select, SelectOption, Tooltip,
+};
 
 pub fn label(k: &Kit, value: impl Into<String>) -> El {
     text(value.into()).font(k.ty.ui).color(k.c.text_base)
@@ -107,48 +109,14 @@ pub fn check_box<S: 'static>(
     enabled: bool,
     f: impl Fn(&mut S) + 'static,
 ) -> El {
-    let glyph = if mixed {
-        "−"
-    } else if checked {
-        "✓"
-    } else {
-        ""
-    };
-    let mut node = text(glyph)
-        .key(key)
-        .font(k.ty.small)
-        .color(if checked {
-            k.c.text_inverse
-        } else {
-            k.c.text_base
-        })
-        .w(16.0)
-        .h(16.0)
-        .center()
-        .radius(3.0)
-        .border(
-            1.0,
-            if checked {
-                k.c.text_base
-            } else {
-                k.c.border_strong
-            },
-        )
-        .fill(if checked {
-            k.c.text_base
-        } else {
-            Color::TRANSPARENT
-        })
-        .role("checkbox")
+    Checkbox::new(checked)
         .label(name)
-        .checked(checked)
-        .focusable(true)
+        .hide_label()
+        .indeterminate(mixed)
         .disabled(!enabled)
-        .on_press(f);
-    if mixed {
-        node = node.checked_mixed();
-    }
-    node
+        .on_toggle(f)
+        .build(k)
+        .key(key)
 }
 
 /// A kit dropdown keyed by option id, with its open state owned by the app.

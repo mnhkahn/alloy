@@ -12,6 +12,7 @@ mod projects;
 mod root;
 mod settings;
 mod sidebar;
+mod theme;
 mod tree;
 mod widgets;
 
@@ -24,7 +25,8 @@ use std::time::Duration;
 use model::{Confirm, Message};
 use rune::image::{Image, ImageCache};
 use rune::{
-    App, AppHandle, AppSpec, Chrome, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, Tx, Waker,
+    App, AppHandle, AppSpec, Chrome, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, QuitResponse,
+    Tx, Waker,
 };
 
 use super::Launch;
@@ -52,8 +54,8 @@ pub struct Ui {
     flash_armed: Option<u64>,
     /// The focus requests already honoured, so each counter change focuses exactly once.
     focused: FocusSeen,
-    /// Last native menu enabled state for "检查更新…", so we only refresh the menu on change.
-    last_can_check_updates: Option<bool>,
+    /// Last theme reflected in the native `View → Theme` submenu checkmarks.
+    last_theme_menu: String,
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +108,7 @@ impl Ui {
             last_tick: None,
             flash_armed: None,
             focused,
-            last_can_check_updates: None,
+            last_theme_menu: String::new(),
         })
     }
 
@@ -215,12 +217,11 @@ fn poll(ui: &mut Ui, t: f64, tx: &mut Tx) -> bool {
         ui.state.deliver(Message::Tick);
         changed = true;
     }
-    if let Some(handle) = APP_HANDLE.get() {
-        let can_check = crate::updater::can_check();
-        if ui.last_can_check_updates != Some(can_check) {
-            ui.last_can_check_updates = Some(can_check);
-            let _ = handle.set_menu(menu_items(can_check));
-        }
+    if ui.last_theme_menu != ui.state.theme
+        && let Some(handle) = APP_HANDLE.get()
+    {
+        ui.last_theme_menu = ui.state.theme.clone();
+        let _ = handle.set_menu(menu_items(&ui.last_theme_menu));
     }
     tx.wake_after(TICK);
     if let Some(selected) = &ui.state.wire_selection
@@ -343,34 +344,63 @@ fn close_request(ui: &mut Ui, _tx: &mut Tx) -> CloseResponse {
     CloseResponse::Close
 }
 
-fn quit(ui: &mut Ui, _tx: &mut Tx) {
-    ui.closing();
-}
-
-fn check_for_updates(ui: &mut Ui, _tx: &mut Tx) {
-    if let Err(error) = crate::updater::check() {
-        ui.state.message = error;
+fn quit_request(ui: &mut Ui, _tx: &mut Tx) -> QuitResponse {
+    if ui.state.close_forced {
+        return QuitResponse::Quit;
     }
+    if ui.dirty() || ui.busy {
+        ui.confirm = Confirm::Close;
+        return QuitResponse::Defer;
+    }
+    QuitResponse::Quit
 }
 
-fn menu_items(can_check_updates: bool) -> Vec<MenuItem<Ui>> {
+fn menu_items(active_theme: &str) -> Vec<MenuItem<Ui>> {
+    let item_for = |preset: &theme::ThemePreset| {
+        let id = preset.id;
+        MenuItem::with_action(preset.label, move |ui: &mut Ui, _| ui.theme_change(id))
+            .id(format!("theme-{id}"))
+            .checked(active_theme == id)
+    };
+    let auto_items: Vec<MenuItem<Ui>> = theme::PRESETS
+        .iter()
+        .filter(|p| p.group == theme::ThemeGroup::Auto)
+        .map(item_for)
+        .collect();
+    let light_items: Vec<MenuItem<Ui>> = theme::PRESETS
+        .iter()
+        .filter(|p| p.group == theme::ThemeGroup::Light)
+        .map(item_for)
+        .collect();
+    let dark_items: Vec<MenuItem<Ui>> = theme::PRESETS
+        .iter()
+        .filter(|p| p.group == theme::ThemeGroup::Dark)
+        .map(item_for)
+        .collect();
+    let mut theme_menu = auto_items;
+    theme_menu.push(MenuItem::separator());
+    theme_menu.push(MenuItem::submenu("浅色 (Light)", light_items).id("theme-light-group"));
+    theme_menu.push(MenuItem::submenu("深色 (Dark)", dark_items).id("theme-dark-group"));
     vec![
-        MenuItem::new("检查更新…", check_for_updates)
-            .id("check-for-updates")
-            .enabled(can_check_updates),
-        MenuItem::new("Quit Alloy", quit)
-            .id("quit")
-            .key_equivalent("cmd+q".parse().expect("valid shortcut")),
+        // Standard macOS Settings… (⌘,) in the Alloy app menu.
+        MenuItem::new("Settings…", |ui: &mut Ui, _| ui.acp_page_open())
+            .id("settings")
+            .key_equivalent("cmd+comma".parse().expect("valid shortcut")),
         // Claims ⌘W for the current file; the standard Close item yields its equivalent.
+        // Quit Alloy (⌘Q) comes from `standard_menus()` and is guarded by `on_quit_request`;
+        // "检查更新…" is installed and validated natively by `updater::start()`.
         MenuItem::new("Close File", |ui: &mut Ui, _| ui.close_active())
             .id("close-file")
             .menu("View")
             .key_equivalent("cmd+w".parse().expect("valid shortcut")),
+        MenuItem::submenu("Theme", theme_menu)
+            .id("theme-menu")
+            .menu("View"),
     ]
 }
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
-    let kit = rune_kit::Kit::neutral(cx.system_dark());
+    let kit = theme::kit(&ui.theme, cx.system_dark());
     let mut layer = Vec::new();
     let body = root::view(ui, &kit, &mut layer);
     rune_kit::root(body, layer)
@@ -391,7 +421,11 @@ pub fn launch(launch: Launch) -> Result<(), String> {
         on_key: Some(on_key),
         ..AppSpec::new("Alloy", (1440.0, 900.0), init, view)
     };
-    let app = menu_items(crate::updater::can_check())
+    let initial_theme = alloy::preferences::store_path()
+        .and_then(|path| alloy::preferences::Preferences::read(&path))
+        .map(|prefs| theme::normalize(&prefs.theme))
+        .unwrap_or(theme::DEFAULT_THEME);
+    let app = menu_items(initial_theme)
         .into_iter()
         .fold(App::new(spec), App::menu_item);
     let _ = APP_HANDLE.set(app.handle());
@@ -402,12 +436,10 @@ pub fn launch(launch: Launch) -> Result<(), String> {
     })
     .standard_menus()
     .on_close_request(close_request)
+    .on_quit_request(quit_request)
     .on_ready(|_| {
         crate::app_icon::install();
         crate::updater::start();
-        if let Some(handle) = APP_HANDLE.get() {
-            let _ = handle.set_menu(menu_items(crate::updater::can_check()));
-        }
     })
     .run();
     Ok(())
@@ -581,5 +613,95 @@ mod tests {
 
         runtime.state.find_action();
         runtime.frame(4.0);
+    }
+
+    #[test]
+    fn projects_dropdown_opens_commit_buttons_fit_and_themes_render() {
+        let dir = tempfile::tempdir().unwrap();
+        alloy::git::run(dir.path(), &["init", "-b", "main"], None).unwrap();
+        std::fs::write(dir.path().join("demo.rs"), "fn main() {}\n").unwrap();
+        let repo = alloy::git::Repository::open(dir.path().to_str().unwrap()).unwrap();
+        let snapshot = repo.snapshot().unwrap();
+        let overview = alloy::projects::Overview::from_snapshot(&snapshot);
+        let doc = repo.document("demo.rs", false).unwrap();
+        let mut diff_doc = doc.clone();
+        diff_doc.added = false;
+        diff_doc.left = "fn main() {}\n".into();
+        diff_doc.right = "fn main() { println!(\"hi\"); }\n".into();
+        diff_doc.hunks = alloy::git::hunks(&diff_doc.left, &diff_doc.right);
+        let fixture = json!({
+            "ok": true,
+            "message": "Test",
+            "snapshot": snapshot,
+            "overview": overview,
+            "document": diff_doc
+        });
+        let mut ui = Ui::headless("", Some(fixture)).unwrap();
+        ui.pump();
+        ui.sync_diff();
+        let mut runtime = rune::Runtime::new(ui, view, (1440.0, 900.0), rune::Env::new(true, 1.0));
+        runtime.frame(0.0);
+
+        // 0. Diff viewer must fill the right edge of the window without an empty gap.
+        let elements = runtime.elements();
+        let diff_rect = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("active-diff"))
+            .expect("active-diff rect")
+            .target;
+        assert!(
+            diff_rect[0] + diff_rect[2] >= 1438.0,
+            "active-diff ({diff_rect:?}) should reach window right edge (1440.0)"
+        );
+
+        // 1. Commit buttons must stay inside the sidebar width.
+        let sidebar = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("sidebar"))
+            .expect("sidebar rect")
+            .target;
+        for key in ["ai-commit", "ai-commit-push", "ai-commit-tag"] {
+            let rect = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .target;
+            assert!(
+                rect[0] + rect[2] <= sidebar[0] + sidebar[2] + 0.5,
+                "{key} ({rect:?}) overflows sidebar ({sidebar:?})"
+            );
+        }
+
+        // 2. Clicking projects-trigger opens the popover anchored below it.
+        let trigger = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("projects-trigger"))
+            .expect("projects-trigger rect")
+            .target;
+        let cx = trigger[0] + trigger[2] * 0.5;
+        let cy = trigger[1] + trigger[3] * 0.5;
+        runtime.pointer_down(cx, cy);
+        runtime.pointer_up(cx, cy);
+        runtime.frame(1.0);
+        runtime.frame(2.0);
+        assert!(runtime.state.projects_open, "projects dropdown should open on click");
+        let after = runtime.elements();
+        let menu = after
+            .iter()
+            .find(|e| e.key.as_deref() == Some("project-menu"))
+            .expect("project-menu should mount when open")
+            .target;
+        assert!(
+            menu[1] >= trigger[1] + trigger[3],
+            "project-menu ({menu:?}) should sit below trigger ({trigger:?})"
+        );
+
+        // 3. Every built-in theme preset renders cleanly.
+        runtime.state.projects_toggle(false);
+        runtime.state.acp_page_open();
+        for (i, preset) in theme::PRESETS.iter().enumerate() {
+            runtime.state.theme_change(preset.id);
+            runtime.frame(3.0 + i as f64);
+        }
     }
 }

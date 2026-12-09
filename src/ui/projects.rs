@@ -53,7 +53,7 @@ pub fn menu(ui: &Ui, k: &Kit) -> El {
     }
     col()
         .key("project-menu")
-        .w(960.0)
+        .w_full()
         .padding(6.0)
         .gap(3.0)
         .fill(t.raised)
