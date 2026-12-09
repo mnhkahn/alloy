@@ -64,7 +64,7 @@ impl Default for Projects {
         }
     }
 }
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Overview {
     pub root: String,
     pub name: String,

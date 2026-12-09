@@ -29,7 +29,6 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
-        working-directory: alloy
         shell: bash
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
@@ -39,20 +38,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          path: alloy
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: eddix/gpui-rhai
-          ref: d87ebb9f781ecaaa53e265d39b9cacc7ded07f25
-          path: gpui-rhai
-          persist-credentials: false
-      - name: Prepare pinned GUI dependency
-        run: sh scripts/prepare-dependency.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: alloy
           shared-key: macos-release-${{ matrix.arch }}
           # Default-branch ci.yml seeds this cache for both architectures.
           # A tag-scoped cache cannot be reused by the next release.
@@ -88,7 +77,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.arch }}
-          path: alloy/release-assets/*
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 7
 

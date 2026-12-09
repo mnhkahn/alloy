@@ -217,8 +217,27 @@ fn display_key(key: &str) -> String {
         })
         .collect()
 }
-pub fn catalog() -> serde_json::Value {
-    serde_json::Value::Array(SHORTCUTS.iter().map(|(key,action,handler,label,group)| serde_json::json!({"key":key,"display_key":display_key(key),"action":action,"handler":handler,"label":label,"group":group})).collect())
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: &'static str,
+    pub display_key: String,
+    pub action: &'static str,
+    pub handler: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+}
+pub fn all() -> Vec<Shortcut> {
+    SHORTCUTS
+        .iter()
+        .map(|(key, action, handler, label, group)| Shortcut {
+            key,
+            display_key: display_key(key),
+            action,
+            handler,
+            label,
+            group,
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {
