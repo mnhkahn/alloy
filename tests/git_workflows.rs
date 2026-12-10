@@ -1365,6 +1365,113 @@ fn first_push_does_not_overwrite_remote_history() {
 }
 
 #[test]
+fn first_push_on_feature_branch_sets_matching_upstream() {
+    let (_dir, r) = fixture();
+    let remote = TempDir::new().unwrap();
+    git(remote.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        &r.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(&r.root, &["checkout", "-b", "feat/th1a-region-config"]);
+    fs::write(r.root.join("region.txt"), "cn-north\n").unwrap();
+    git(&r.root, &["add", "region.txt"]);
+    git(&r.root, &["commit", "-m", "add region config"]);
+
+    assert!(!r.has_upstream().unwrap());
+    let output = r.network("push").unwrap();
+    assert!(output.contains("origin/feat/th1a-region-config"));
+    assert_eq!(
+        r.snapshot().unwrap().upstream,
+        "origin/feat/th1a-region-config"
+    );
+    assert!(
+        run(
+            remote.path(),
+            &[
+                "rev-parse",
+                "--verify",
+                "refs/heads/feat/th1a-region-config"
+            ],
+            None,
+        )
+        .is_ok()
+    );
+    assert!(
+        run(
+            remote.path(),
+            &["rev-parse", "--verify", "refs/heads/main"],
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn pull_without_upstream_sets_matching_remote_branch_and_pulls() {
+    let (_dir, r) = fixture();
+    let remote = TempDir::new().unwrap();
+    git(remote.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        &r.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(&r.root, &["checkout", "-b", "feat/th1a-region-config"]);
+    git(&r.root, &["push", "origin", "feat/th1a-region-config"]);
+
+    // Peer pushes a new commit to the same remote branch.
+    let peer = TempDir::new().unwrap();
+    git(
+        peer.path(),
+        &[
+            "clone",
+            "-b",
+            "feat/th1a-region-config",
+            remote.path().to_str().unwrap(),
+            ".",
+        ],
+    );
+    git(peer.path(), &["config", "user.name", "Peer"]);
+    git(peer.path(), &["config", "user.email", "peer@example.com"]);
+    fs::write(peer.path().join("remote.txt"), "from remote\n").unwrap();
+    git(peer.path(), &["add", "remote.txt"]);
+    git(peer.path(), &["commit", "-m", "remote change"]);
+    git(peer.path(), &["push", "origin", "feat/th1a-region-config"]);
+
+    // Local branch has no upstream configured yet.
+    assert!(!r.has_upstream().unwrap());
+    let output = r.network("pull").unwrap();
+    assert!(output.contains("origin/feat/th1a-region-config"));
+    assert_eq!(
+        r.snapshot().unwrap().upstream,
+        "origin/feat/th1a-region-config"
+    );
+    assert_eq!(
+        fs::read_to_string(r.root.join("remote.txt")).unwrap(),
+        "from remote\n"
+    );
+}
+
+#[test]
+fn pull_without_upstream_does_not_fallback_to_main_or_master() {
+    let (_dir, r) = fixture();
+    let remote = TempDir::new().unwrap();
+    git(remote.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        &r.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(&r.root, &["push", "origin", "main"]);
+    git(&r.root, &["checkout", "-b", "feat/th1a-region-config"]);
+
+    assert!(!r.has_upstream().unwrap());
+    let err = r.network("pull").unwrap_err();
+    assert!(err.contains("feat/th1a-region-config"));
+    assert!(!r.has_upstream().unwrap());
+    assert!(r.snapshot().unwrap().upstream.is_empty());
+}
+
+#[test]
 fn status_reads_do_not_rewrite_index_stat_cache() {
     let (_dir, r) = fixture();
     let index_path = r.root.join(".git/index");

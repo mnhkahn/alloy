@@ -1338,15 +1338,71 @@ impl Repository {
         };
         Ok(remote)
     }
+    fn pull_remote(&self, branch: &str) -> Result<String> {
+        let remotes = self.remotes()?;
+        let configured = self
+            .cmd(&["config", "--get", &format!("branch.{branch}.remote")])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let remote = if let Some(remote) = configured {
+            if !remotes.contains(&remote) {
+                return Err(format!(
+                    "Configured remote {remote:?} is not a named remote. Configure a remote first."
+                ));
+            }
+            remote
+        } else if remotes.iter().any(|r| r == "origin") {
+            "origin".into()
+        } else if remotes.len() == 1 {
+            remotes[0].clone()
+        } else if remotes.is_empty() {
+            return Err("No remote configured. Add a remote before pulling.".into());
+        } else {
+            return Err(format!(
+                "Multiple remotes and no origin. Set branch.{branch}.remote to choose a pull remote."
+            ));
+        };
+        Ok(remote)
+    }
+    fn pull(&self) -> Result<String> {
+        if !self.snapshot()?.files.is_empty() {
+            return Err("Commit or stash local changes before pulling.".into());
+        }
+        let branch = self
+            .cmd(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .map_err(|_| "Cannot pull from detached HEAD. Check out a branch first.".to_string())?;
+        let branch = branch.trim();
+        let reference = format!("refs/heads/{branch}");
+        let upstream = self.cmd(&["for-each-ref", "--format=%(upstream)", &reference])?;
+        if !upstream.trim().is_empty() {
+            return self.cmd(&["pull", "--no-rebase", "--no-edit"]);
+        }
+        let remote = self.pull_remote(branch)?;
+        let remote_branch = self.cmd(&["ls-remote", "--heads", "--", &remote, &reference])?;
+        if remote_branch.trim().is_empty() {
+            return Err(format!(
+                "Remote '{remote}' has no branch '{branch}'. Push first to create '{remote}/{branch}'."
+            ));
+        }
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let refspec = format!("{reference}:{tracking}");
+        self.cmd(&["fetch", "--", &remote, &refspec])?;
+        self.cmd(&[
+            "branch",
+            &format!("--set-upstream-to={tracking}"),
+            "--",
+            branch,
+        ])?;
+        let output = self.cmd(&["pull", "--no-rebase", "--no-edit"])?;
+        Ok(format!(
+            "Set upstream to {remote}/{branch} and pulled.\n{output}"
+        ))
+    }
     pub fn network(&self, action: &str) -> Result<String> {
         match action {
             "fetch" => self.cmd(&["fetch", "--prune"]),
-            "pull" => {
-                if !self.snapshot()?.files.is_empty() {
-                    return Err("Commit or stash local changes before pulling.".into());
-                }
-                self.cmd(&["pull", "--no-rebase", "--no-edit"])
-            }
+            "pull" => self.pull(),
             "push" => self.push(),
             _ => Err("Unknown network action".into()),
         }

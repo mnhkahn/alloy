@@ -5,7 +5,7 @@ use gpui_rhai::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
 };
 
@@ -62,6 +62,18 @@ struct Handler {
     watcher: Arc<Mutex<Option<alloy::watch::RepositoryWatch>>>,
     initial: String,
     gate: Arc<Mutex<()>>,
+    repo_gates: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+fn repo_gate(
+    gates: &Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    root: &str,
+) -> Result<Arc<Mutex<()>>, String> {
+    let mut map = gates.lock().map_err(|e| e.to_string())?;
+    Ok(map
+        .entry(root.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone())
 }
 impl ScriptViewExtension for GitExtension {
     fn configure_runtime(&self, runtime: &mut UiRuntimeState) -> Result<(), String> {
@@ -294,6 +306,7 @@ impl ScriptViewExtension for GitExtension {
                     watcher: Arc::new(Mutex::new(None)),
                     initial: self.initial.clone(),
                     gate: self.gate.clone(),
+                    repo_gates: Arc::new(Mutex::new(HashMap::new())),
                 },
             )
             .map_err(|e| e.to_string())
@@ -305,27 +318,32 @@ impl AsyncCapabilityHandler for Handler {
         let watcher = self.watcher.clone();
         let initial = self.initial.clone();
         let gate = self.gate.clone();
+        let repo_gates = self.repo_gates.clone();
         Ok(TaskWork::new(move || {
-            // File browsing must remain responsive while ACP holds the mutation gate.
-            if string(&data, "op") == "select" {
-                return Ok(to_ui(execute(&data, &initial).unwrap_or_else(|error| {
+            let op = string(&data, "op");
+            // File browsing must remain responsive while ACP/commit holds the mutation gate.
+            if op == "select" {
+                return Ok(to_ui(execute(&data, &initial, &gate).unwrap_or_else(|error| {
                     json!({"ok":false,"message":error,"snapshot":null,"document":null,"selection_id":data["selection_id"]})
                 })));
             }
-            // Read-only summaries must not queue behind ACP or network operations.
+            // Read-only summaries and read-only open (for a repo currently committing in background)
+            // must not queue behind ACP or network operations.
             if matches!(
-                string(&data, "op"),
+                op,
                 "projects"
                     | "project_summaries"
                     | "open_file"
                     | "open_folder"
                     | "tree"
                     | "tree_preview"
-            ) {
-                return execute(&data, &initial).map(to_ui);
+            ) || (op == "open" && flag(&data, "skip_stage"))
+            {
+                return execute(&data, &initial, &gate).map(to_ui);
             }
-            let _guard = gate.lock().map_err(|e| e.to_string())?;
-            if string(&data, "op") == "watch" {
+            let per_repo = repo_gate(&repo_gates, string(&data, "root"))?;
+            let _guard = per_repo.lock().map_err(|e| e.to_string())?;
+            if op == "watch" {
                 let mut current = watcher.lock().map_err(|e| e.to_string())?;
                 let root = std::path::Path::new(string(&data, "root"));
                 if current.as_ref().is_none_or(|w| w.root != root) {
@@ -342,11 +360,11 @@ impl AsyncCapabilityHandler for Handler {
                 if revision.is_some() {
                     let mut refresh = data.clone();
                     refresh["op"] = json!("refresh");
-                    output["update"] = execute(&refresh, &initial)?;
+                    output["update"] = execute(&refresh, &initial, &gate)?;
                 }
                 return Ok(to_ui(output));
             }
-            let output = match execute(&data, &initial) {
+            let output = match execute(&data, &initial, &gate) {
                 Ok(value) => value,
                 Err(error) => {
                     let repo = Repository::open(string(&data, "root")).ok();
@@ -439,7 +457,7 @@ fn load_pre_commit_settings() -> alloy::pre_commit::PreCommitSettings {
         .unwrap_or_default()
 }
 
-fn execute(data: &Value, initial: &str) -> Result<Value, String> {
+fn execute(data: &Value, initial: &str, settings_gate: &Arc<Mutex<()>>) -> Result<Value, String> {
     let op = string(data, "op");
     let path = string(data, "path");
     if op == "projects" || op == "project_summaries" {
@@ -580,10 +598,6 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
         }
         return Ok(json!({"ok":true,"message":format!("Opened {}", target.display())}));
     }
-    if op == "push_prepare" {
-        repo.head_sha()?;
-        return Ok(json!({"ok":true,"needs_upstream":!repo.has_upstream()?}));
-    }
     if matches!(op, "history" | "history_commit" | "history_diff") {
         let mut result = json!({"ok":true,"history_op":op,"history_root":repo.root.to_string_lossy(),"history_id":data["commit_id"],"history_skip":data["skip"]});
         match op {
@@ -623,7 +637,12 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     let mut tag_retry = None;
     let mut operation_ok = true;
     match op {
-        "bootstrap" | "open" | "clone" | "browse" => repo.stage_committed_changes()?,
+        "bootstrap" | "clone" | "browse" => repo.stage_committed_changes()?,
+        "open" => {
+            if !flag(data, "skip_stage") {
+                repo.stage_committed_changes()?;
+            }
+        }
         "refresh" => {
             if flag(data, "default_selection") {
                 repo.stage_committed_changes()?;
@@ -734,11 +753,13 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
                 &load_pre_commit_settings(),
             )?;
             repo.commit_parts(string(data, "message"), &paths, &partial)?;
+            committed = true;
             message = "Committed staged changes.".into();
         }
         "commit" => {
             alloy::pre_commit::run_for_repo(&repo, &load_pre_commit_settings())?;
             repo.commit(string(data, "message"))?;
+            committed = true;
             message = "Committed staged changes.".into();
         }
         "ai_commit" => {
@@ -845,12 +866,6 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
             }
         }
         "fetch" | "pull" | "push" => {
-            if op == "push" && !flag(data, "allow_upstream") && !repo.has_upstream()? {
-                return Err(
-                    "The upstream configuration changed. Click Push again to confirm its setup."
-                        .into(),
-                );
-            }
             message = repo.network(op)?;
             if message.trim().is_empty() {
                 message = format!("{op} completed");
@@ -877,8 +892,10 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     if snapshot.merging {
         result["merge_message"] = json!(repo.merge_message().unwrap_or_default());
     }
-    if op == "ai_commit" {
+    if matches!(op, "commit" | "commit_parts" | "ai_commit") {
         result["committed"] = json!(committed);
+    }
+    if op == "ai_commit" {
         result["commit_message"] = json!(commit_message);
         if let Some(retry) = tag_retry {
             result["tag_retry"] = retry;
@@ -889,6 +906,7 @@ fn execute(data: &Value, initial: &str) -> Result<Value, String> {
     }
     if matches!(op, "bootstrap" | "open" | "browse" | "clone") {
         let saved = (|| -> Result<(), String> {
+            let _lock = settings_gate.lock().map_err(|e| e.to_string())?;
             let path = alloy::projects::store_path()?;
             let mut projects = alloy::projects::Projects::read(&path)?;
             projects.remember(&snapshot.root);
@@ -1115,7 +1133,8 @@ mod merge_tests {
         assert!(alloy::git::run(dir.path(), &["merge", "incoming"], None).is_err());
         let repo = Repository::open(dir.path().to_str().unwrap()).unwrap();
         let doc = repo.document("a.txt", false).unwrap();
-        let response = execute(&json!({"op":"resolve","root":repo.root,"path":doc.path,"expected":doc.right,"exists":true,"content":doc.ours}), "").unwrap();
+        let gate = Arc::new(Mutex::new(()));
+        let response = execute(&json!({"op":"resolve","root":repo.root,"path":doc.path,"expected":doc.right,"exists":true,"content":doc.ours}), "", &gate).unwrap();
         assert_eq!(response["document"]["path"], "b.txt");
         assert_eq!(response["document"]["conflict"], true);
         assert_eq!(response["snapshot"]["merging"], true);
@@ -1313,5 +1332,19 @@ mod model_settings_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn repo_gates_isolate_different_repositories() {
+        let gates = Arc::new(Mutex::new(HashMap::new()));
+        let a1 = repo_gate(&gates, "/tmp/repo-a").unwrap();
+        let a2 = repo_gate(&gates, "/tmp/repo-a").unwrap();
+        let b = repo_gate(&gates, "/tmp/repo-b").unwrap();
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b));
+        let _lock_a = a1.lock().unwrap();
+        // Locking repo B must succeed immediately while repo A is busy committing.
+        assert!(b.try_lock().is_ok());
+        assert!(a2.try_lock().is_err());
     }
 }

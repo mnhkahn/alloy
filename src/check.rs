@@ -1269,32 +1269,12 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
             "loaded",
             load_push_context(UiValue::Map(push_snapshot)),
         )?;
-        call(
-            &engine,
-            &mut life,
-            "push_prepared",
-            UiValue::Map(BTreeMap::from([
-                ("ok".into(), UiValue::Bool(true)),
-                ("needs_upstream".into(), UiValue::Bool(true)),
-            ])),
-        )?;
-        assert_eq!(get("confirm"), UiValue::String("push".into()));
-        assert_eq!(get("busy"), UiValue::Bool(false));
-        call(&engine, &mut life, "cancel", UiValue::Null)?;
-        call(
-            &engine,
-            &mut life,
-            "push_prepared",
-            UiValue::Map(BTreeMap::from([
-                ("ok".into(), UiValue::Bool(true)),
-                ("needs_upstream".into(), UiValue::Bool(false)),
-            ])),
-        )?;
+        call(&engine, &mut life, "push_prompt", UiValue::Null)?;
         assert_eq!(get("confirm"), UiValue::String(String::new()));
         assert_eq!(
             get("busy"),
             UiValue::Bool(true),
-            "Configured upstream must dispatch push directly"
+            "Push must dispatch directly and auto-configure upstream when needed"
         );
         assert_eq!(get("doc"), work_doc);
         assert_eq!(get("draft"), work_draft);

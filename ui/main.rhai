@@ -70,10 +70,28 @@ fn state_schema() { #{ fields: #{
     operation_error: string_field(""), operation_error_copied: bool_field(false),
     copied_path: string_field(""),
     sensitive_review: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
+    committing_repos: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
+    commit_results: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
     busy: bool_field(false), ai_running: bool_field(false), editor: bool_field(false), base_view: bool_field(false),
     snapshot: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     doc: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } }
 } } }
+fn committing_map(ctx) { let m = ctx.get_state("committing_repos"); if m == () { #{} } else { m } }
+fn commit_result_map(ctx) { let m = ctx.get_state("commit_results"); if m == () { #{} } else { m } }
+fn repo_committing(ctx, root) { if root == "" { return false; } let m = committing_map(ctx); root in m && m[root] != () }
+fn active_committing(ctx) { let s = ctx.get_state("snapshot"); s != () && repo_committing(ctx, s.root) }
+fn has_committing_repos(ctx) { let m = committing_map(ctx); for k in m.keys() { if m[k] != () { return true; } } false }
+fn active_busy(ctx) { ctx.get_state("busy") || active_committing(ctx) }
+fn update_project_overview(ctx, overview) {
+    if overview == () { return; }
+    let projects = project_list(ctx);
+    let found = false;
+    for i in 0..projects.len() {
+        if projects[i].root == overview.root { projects[i] = overview; found = true; }
+    }
+    if !found { projects.push(overview); }
+    set_projects(ctx, projects);
+}
 fn dirty(ctx) { let d = ctx.get_state("doc"); d != () && ctx.get_state("draft") != d.right }
 fn status(ctx, message) { ctx.set_state("message", message); }
 fn set_error(ctx, message) { ctx.set_state("operation_error", message); ctx.set_state("operation_error_copied", false); }
@@ -148,12 +166,13 @@ fn loaded(ctx, result) {
     if !result.ok {set_error(ctx,result.message);}
     if "sensitive_review" in result {ctx.set_state("sensitive_review",result.sensitive_review);ctx.set_state("confirm","sensitive-commit");}
     if "tag_retry" in result { ctx.set_state("tag",result.tag_retry); ctx.set_state("confirm","tag-retry"); }
-    if "overview" in result { let projects = project_list(ctx); let found = false; for i in 0..projects.len() { if projects[i].root == result.overview.root { projects[i] = result.overview; found = true; } } if !found { projects.push(result.overview); } set_projects(ctx,projects); }
+    if "overview" in result { update_project_overview(ctx, result.overview); }
+    let switched = false;
     if result.snapshot != () {
         ctx.set_state("file_menu", "");
         if "committed_paths" in result { ctx.set_state("committed_paths",result.committed_paths); }
         let previous_snapshot = ctx.get_state("snapshot");
-        let switched = previous_snapshot == () || previous_snapshot.root != result.snapshot.root;
+        switched = previous_snapshot == () || previous_snapshot.root != result.snapshot.root;
         if switched {
             tree_close(ctx);
             ctx.set_state("svg_source", "");
@@ -198,14 +217,40 @@ fn loaded(ctx, result) {
     else { ctx.set_state("draft", ""); }
     if "tag_preview" in result { ctx.set_state("tag",result.tag_preview); ctx.set_state("confirm","tag"); }
     if "tagged" in result { ctx.set_state("tag",()); ctx.set_state("tag_choice",""); }
+    if switched && result.snapshot != () {
+        let root = result.snapshot.root;
+        let results = commit_result_map(ctx);
+        if root in results && results[root] != () {
+            let pending = results[root];
+            results[root] = ();
+            ctx.set_state("commit_results", results);
+            status(ctx, pending.message);
+            if !pending.ok { set_error(ctx, pending.message); } else { set_error(ctx, ""); }
+            if pending.sensitive_review != () { ctx.set_state("sensitive_review", pending.sensitive_review); ctx.set_state("confirm", "sensitive-commit"); }
+            if pending.tag_retry != () { ctx.set_state("tag", pending.tag_retry); ctx.set_state("confirm", "tag-retry"); }
+            if pending.commit_message != () && !pending.committed { ctx.set_state("commit", pending.commit_message); }
+        } else if repo_committing(ctx, root) {
+            let info = committing_map(ctx)[root];
+            status(ctx, `${info.label}（可切换其他项目）`);
+        }
+    }
 }
 fn request(ctx, op, extra) {
     watch_invalidate(ctx);
     if ctx.get_state("selecting") { return; }
-    if ctx.get_state("busy") { return; }
+    let is_commit = op == "commit" || op == "ai_commit";
+    if is_commit {
+        if ctx.get_state("busy") { return; }
+    } else if op == "open" {
+        if ctx.get_state("busy") { return; }
+    } else {
+        if active_busy(ctx) { return; }
+    }
     let d = ctx.get_state("doc");
     let active = ctx.get_state("snapshot");
     let repo_root = if op == "open" || op == "clone" || active == () { ctx.get_state("root") } else { active.root };
+    if "root" in extra && extra.root != () && extra.root != "" { repo_root = extra.root; }
+    if is_commit && repo_committing(ctx, repo_root) { return; }
     let data = #{ op: op, root: repo_root, path: if d == () { "" } else { d.path }, staged: ctx.get_state("tab") == "staged" };
     for key in extra.keys() { data[key] = extra[key]; }
     // Clear immediately when a staging change starts, including changing blocks in
@@ -213,30 +258,97 @@ fn request(ctx, op, extra) {
     if active != () && !active.merging && ["stage_paths","stage_hunks","stage","unstage"].contains(op) {
         ctx.set_state("commit", "");
     }
-    set_error(ctx,"");ctx.set_state("busy", true); sync_update_guard(ctx);status(ctx, `${op}…`);
-    if op == "ai_commit" {
-        ctx.set_state("ai_running",true);
-        ctx.start_task("alloy.git", "execute", data, Fn("ai_finished"), Fn("ai_failed"));
-    } else {ctx.start_task("alloy.git", "execute", data, Fn("loaded"), Fn("failed"));}
+    set_error(ctx,"");
+    if is_commit {
+        let label = if op == "ai_commit" { "AI 提交中…" } else { "提交中…" };
+        let map = committing_map(ctx);
+        map[repo_root] = #{ op: op, label: label };
+        ctx.set_state("committing_repos", map);
+        let results = commit_result_map(ctx);
+        if repo_root in results { results[repo_root] = (); ctx.set_state("commit_results", results); }
+        sync_update_guard(ctx);
+        status(ctx, `${label}（可切换其他项目）`);
+        ctx.start_task("alloy.git", "execute", data, Fn("commit_finished").curry(repo_root, op), Fn("commit_failed").curry(repo_root, op));
+        return;
+    }
+    ctx.set_state("busy", true); sync_update_guard(ctx);status(ctx, `${op}…`);
+    ctx.start_task("alloy.git", "execute", data, Fn("loaded"), Fn("failed"));
 }
 fn navigation_blocked(ctx) {ctx.get_state("busy") && !ctx.get_state("ai_running")}
 fn ai_failed(ctx,error) {ctx.set_state("ai_running",false);failed(ctx,error);}
 fn ai_finished(ctx,result) {
+    let root = if result.snapshot != () { result.snapshot.root } else { let s = ctx.get_state("snapshot"); if s != () { s.root } else { "" } };
+    ctx.set_state("ai_running",false);
+    commit_finished(root, "ai_commit", ctx, result);
+}
+fn commit_failed(repo_root, op, ctx, error) {
+    let map = committing_map(ctx);
+    map[repo_root] = ();
+    ctx.set_state("committing_repos", map);
+    sync_update_guard(ctx);
+    let active = ctx.get_state("snapshot");
+    let msg = `${error}`;
+    if active != () && active.root == repo_root {
+        set_error(ctx, msg);
+        status(ctx, msg);
+    } else {
+        let results = commit_result_map(ctx);
+        results[repo_root] = #{ ok: false, message: msg, sensitive_review: (), tag_retry: (), commit_message: (), committed: false };
+        ctx.set_state("commit_results", results);
+        status(ctx, `后台提交失败：${file_name(repo_root)} · ${msg}`);
+    }
+}
+fn commit_finished(repo_root, op, ctx, result) {
+    let map = committing_map(ctx);
+    if repo_root != "" && repo_root in map {
+        map[repo_root] = ();
+        ctx.set_state("committing_repos", map);
+    }
+    if "overview" in result { update_project_overview(ctx, result.overview); }
+    sync_update_guard(ctx);
+    let active = ctx.get_state("snapshot");
+    let is_active = active != () && (repo_root == "" || active.root == repo_root);
+    let did_commit = if "committed" in result { result.committed } else { result.ok };
+    if !is_active {
+        let sessions = ctx.get_state("project_sessions"); if sessions == () { sessions = #{}; }
+        let saved = if repo_root in sessions { sessions[repo_root] } else { #{commit:"",filter:"",selection:#{}} };
+        if did_commit { saved.commit = ""; }
+        else if "commit_message" in result && result.commit_message != () { saved.commit = result.commit_message; }
+        sessions[repo_root] = saved;
+        ctx.set_state("project_sessions", sessions);
+        let results = commit_result_map(ctx);
+        results[repo_root] = #{
+            ok: result.ok,
+            message: result.message,
+            sensitive_review: if "sensitive_review" in result { result.sensitive_review } else { () },
+            tag_retry: if "tag_retry" in result { result.tag_retry } else { () },
+            commit_message: if "commit_message" in result { result.commit_message } else { () },
+            committed: did_commit
+        };
+        ctx.set_state("commit_results", results);
+        let prefix = if result.ok { "后台提交完成" } else { "后台提交失败" };
+        status(ctx, `${prefix}：${file_name(repo_root)} · ${result.message}`);
+        return;
+    }
     let current=ctx.get_state("doc");
     let path=if ctx.get_state("selecting") {ctx.get_state("pending_path")} else if current!=() {current.path} else {""};
     let staged=if ctx.get_state("selecting") {ctx.get_state("pending_staged")} else {ctx.get_state("tab")=="staged"};
     let keep=false;
-    if result.snapshot!=() {for file in result.snapshot.files {if file.path==path {keep=true;}}}
-    ctx.set_state("selection_id",ctx.get_state("selection_id")+1);
-    ctx.set_state("selecting",false);ctx.set_state("pending_path","");
-    ctx.set_state("ai_running",false);
-    if keep {result.document=current;}
+    if op == "ai_commit" && result.snapshot!=() {for file in result.snapshot.files {if file.path==path {keep=true;}}}
+    if op == "ai_commit" {
+        ctx.set_state("selection_id",ctx.get_state("selection_id")+1);
+        ctx.set_state("selecting",false);ctx.set_state("pending_path","");
+        if keep {result.document=current;}
+    }
     loaded(ctx,result);
-    if keep && !("sensitive_review" in result) && !("tag_retry" in result) {load_selection(ctx,path,staged);}
+    if did_commit && !("commit_message" in result && result.commit_message != ()) {
+        ctx.set_state("commit", "");
+    }
+    if op == "ai_commit" && keep && !("sensitive_review" in result) && !("tag_retry" in result) {load_selection(ctx,path,staged);}
 }
-fn sync_update_guard(ctx) {let s=ctx.get_state("snapshot");ctx.call_capability("alloy.update","guard",#{blocked:watch_blocked(ctx) || (s!=() && s.merging)});}
+fn sync_update_guard(ctx) {let s=ctx.get_state("snapshot");ctx.call_capability("alloy.update","guard",#{blocked:watch_blocked(ctx) || has_committing_repos(ctx) || (s!=() && s.merging)});}
 fn watch_invalidate(ctx) {ctx.set_state("watch_epoch",ctx.get_state("watch_epoch")+1);}
-fn watch_blocked(ctx) {ctx.get_state("busy") || ctx.get_state("selecting") || dirty(ctx) || ctx.get_state("confirm") != ""}
+fn watch_blocked(ctx) {active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx) || ctx.get_state("confirm") != ""}
 fn watch_tick(ctx,payload) {
  ctx.set_state("watch_tick_id",ctx.get_state("watch_tick_id")+1);
  awake_update(ctx,ctx.call_capability("alloy.awake","status",()));
@@ -268,6 +380,12 @@ fn watch_loaded(ctx,result) {
 }
 fn guard(ctx) {
     if ctx.get_state("selecting") { return false; }
+    if active_busy(ctx) { return false; }
+    if dirty(ctx) { status(ctx, "You have an unsaved draft. Save it or discard it before changing context."); return false; }
+    true
+}
+fn switch_guard(ctx) {
+    if ctx.get_state("selecting") { return false; }
     if ctx.get_state("busy") { return false; }
     if dirty(ctx) { status(ctx, "You have an unsaved draft. Save it or discard it before changing context."); return false; }
     true
@@ -297,22 +415,12 @@ fn focus_files(ctx,payload) {ctx.set_state("sidebar_visible",true); ctx.set_stat
 fn toggle_sidebar(ctx,payload) {ctx.set_state("sidebar_visible",!ctx.get_state("sidebar_visible"));}
 fn hide_sidebar(ctx,payload) {ctx.set_state("sidebar_visible",false); focus_diff(ctx,());}
 fn focus_diff(ctx,payload) { let d=ctx.get_state("doc"); if d != () && !show_image_preview(ctx,d,`work:${d.path}`) && d.note == "" { try {ctx.focus("active-diff");} catch (ignored) {} } }
-fn edit_focus(ctx,payload) {let d=ctx.get_state("doc"); if d != () && d.editable && !ctx.get_state("busy") && !ctx.get_state("selecting") {if image_source_available(d) {ctx.set_state("svg_source",`work:${d.path}`);} ctx.set_state("editor",true);ctx.set_state("focus_editor_id",ctx.get_state("focus_editor_id")+1);} }
+fn edit_focus(ctx,payload) {let d=ctx.get_state("doc"); if d != () && d.editable && !active_busy(ctx) && !ctx.get_state("selecting") {if image_source_available(d) {ctx.set_state("svg_source",`work:${d.path}`);} ctx.set_state("editor",true);ctx.set_state("focus_editor_id",ctx.get_state("focus_editor_id")+1);} }
 fn diff_settings(ctx,payload) { let d=ctx.get_state("doc"); if d != () && !show_image_preview(ctx,d,`work:${d.path}`) {ctx.set_state("mode_open",true);} }
 fn escape_action(ctx,payload) {ctx.set_state("palette","");ctx.set_state("confirm","");ctx.set_state("projects_open",false);ctx.set_state("mode_open",false);ctx.set_state("whitespace_open",false);ctx.set_state("add_project",false);ctx.set_state("wire_selection",());focus_diff(ctx,());}
-fn push_prompt(ctx,payload) {
-    if !guard(ctx) || ctx.get_state("snapshot")==() {return;}
-    watch_invalidate(ctx);ctx.set_state("confirm","");ctx.set_state("busy",true);sync_update_guard(ctx);status(ctx,"Push…");
-    ctx.start_task("alloy.git","execute",#{op:"push_prepare",root:ctx.get_state("snapshot").root},Fn("push_prepared"),Fn("failed"));
-}
-fn push_prepared(ctx,result) {
-    ctx.set_state("busy",false);
-    if !result.ok {status(ctx,result.message);return;}
-    if result.needs_upstream {ctx.set_state("confirm","push");status(ctx,"No upstream configured · confirm the first push");}
-    else {request(ctx,"push",#{allow_upstream:false});}
-}
+fn push_prompt(ctx,payload) { if ctx.get_state("snapshot") != () {network(ctx,"push");} }
 fn pull_prompt(ctx,payload) {if guard(ctx) && ctx.get_state("snapshot") != () {ctx.set_state("confirm","pull");}}
-fn network_confirm(ctx,payload) {if !guard(ctx) {return;}let op=ctx.get_state("confirm");if op == "push" {ctx.set_state("confirm","");request(ctx,"push",#{allow_upstream:true});} else if op == "pull" {ctx.set_state("confirm","");network(ctx,op);}}
+fn network_confirm(ctx,payload) {if !guard(ctx) {return;}let op=ctx.get_state("confirm");if op == "pull" {ctx.set_state("confirm","");network(ctx,op);}}
 fn commit_shortcut(ctx,payload) {if ctx.get_state("snapshot") != () && has_message(ctx) && selected_count(ctx)>0 {commit(ctx,());} else {status(ctx,"Stage changes and enter a commit message first.");}}
 fn sensitive_commit_now(ctx,payload) {
     let review=ctx.get_state("sensitive_review"); let s=ctx.get_state("snapshot");
@@ -354,7 +462,7 @@ fn palette_view(ctx) {
     column(nodes).with_key("action-palette").with_style(style().padding(px(10)).gap(px(4)).max_height(px(300)).overflow_y_scroll().flex_shrink(false).background(theme_color("surface_raised")))
 }
 fn closing(ctx, payload) {
-    if dirty(ctx) || ctx.get_state("busy") { ctx.set_state("confirm", "close"); }
+    if dirty(ctx) || ctx.get_state("busy") || has_committing_repos(ctx) { ctx.set_state("confirm", "close"); }
     else { ctx.close_window(ctx.window_id()); }
 }
 fn close_now(ctx, payload) { ctx.close_window(ctx.window_id()); }
@@ -571,14 +679,14 @@ fn project_pointer(root,ctx,event) {
 }
 fn project_choose(ctx, root) {
     audio_stop(ctx);
-    if !guard(ctx) { return; }
+    if !switch_guard(ctx) { return; }
     let s = ctx.get_state("snapshot");
     ctx.set_state("projects_open",false);
     if s != () && s.root == root { return; }
-    request(ctx,"open",#{root:root,staged:false,path:""});
+    request(ctx,"open",#{root:root,staged:false,path:"",skip_stage:repo_committing(ctx,root)});
 }
 fn project_add(ctx, payload) {
-    if guard(ctx) {
+    if switch_guard(ctx) {
         let next = !ctx.get_state("add_project");
         ctx.set_state("projects_open",false);
         ctx.set_state("add_project",next);
@@ -588,11 +696,11 @@ fn project_add(ctx, payload) {
 fn project_add_open_change(ctx, open) { ctx.set_state("add_project", open); }
 fn add_project_path_change(ctx, value) { ctx.set_state("add_project_path", value); }
 fn open_add_project(ctx, payload) {
-    if !guard(ctx) { return; }
+    if !switch_guard(ctx) { return; }
     let target = ctx.get_state("add_project_path");
     target.trim();
     if target == "" { return; }
-    request(ctx, "open", #{root: target, staged: false, path: ""});
+    request(ctx, "open", #{root: target, staged: false, path: "", skip_stage: repo_committing(ctx, target)});
 }
 fn root_change(ctx, value) { ctx.set_state("root", value); }
 fn url_change(ctx, value) { ctx.set_state("url", value); }
@@ -711,7 +819,7 @@ fn partials(ctx) { let value = ctx.get_state("partial"); if value == () {#{} } e
 fn selected_count(ctx) { checked_paths(ctx).len() + partials(ctx).len() }
 fn hunk_action(ctx, event) {
     let d = ctx.get_state("doc");
-    if d == () || ctx.get_state("busy") || ctx.get_state("selecting") || dirty(ctx) { return; }
+    if d == () || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx) { return; }
     if d.path != event.path || d.left != event.left || d.right != event.right { return; }
     if event.index < 0 || event.index >= d.hunks.len() { return; }
     if event.action == "restore" { restore(ctx,event.index); return; }
@@ -724,7 +832,7 @@ fn hunk_action(ctx, event) {
 }
 fn hunk_controls(ctx) {
     let d=ctx.get_state("doc");let result=[];
-    if d == () || d.conflict || d.staged || d.added || !d.exists || dirty(ctx) || d.staged_hunks == () || ctx.get_state("whitespace") != "exact" || ctx.get_state("busy") || ctx.get_state("selecting") {return result;}
+    if d == () || d.conflict || d.staged || d.added || !d.exists || dirty(ctx) || d.staged_hunks == () || ctx.get_state("whitespace") != "exact" || active_busy(ctx) || ctx.get_state("selecting") {return result;}
     let i=0;for h in d.hunks {result.push(#{index:i,old_start:h.old_start,new_start:h.start,checked:d.staged_hunks.contains(i)});i+=1;} result
 }
 
@@ -765,7 +873,7 @@ fn small(value) { text(value).with_style(style().typography("caption").text_colo
 fn button(ctx, label, handler, payload, enabled) {
     text(label).with_style(style().font_size(px(12)).line_height(px(18)).padding_x(px(7)).padding_y(px(3)).radius(px(3))
         .background(theme_color("surface_raised"))
-        .hover(style().background(theme_color("surface_hover"))).disabled(style().opacity(0.4))).disabled(!enabled || ctx.get_state("busy"))
+        .hover(style().background(theme_color("surface_hover"))).disabled(style().opacity(0.4))).disabled(!enabled || active_busy(ctx))
         .accessibility_role("button").accessibility_label(label).on_click_value(handler,payload)
 }
 fn navigation_button(ctx,label,handler,payload,enabled) {
@@ -940,16 +1048,16 @@ fn confirmation(ctx) {
     if c == "tag" { return tag_bump_bar(ctx); }
     if c == "tag-go" { return tag_go_bar(ctx); }
     if c == "tag-retry" { return tag_retry_bar(ctx); }
-    let label = if c == "abort-merge" {"Abort this Git merge and restore the pre-merge state?"} else if c == "rollback-all" {"Roll back all committed files to HEAD? New files will be kept."} else if c == "delete-file" {`Delete ${ctx.get_state("delete_path")} from disk?`} else if c == "rollback" {`Roll back ${ctx.get_state("rollback_path")} to HEAD?`} else if c == "push" {"No upstream is configured. Push this branch and set its upstream on the configured push remote?"} else if c == "pull" {"Pull and merge changes from the configured upstream?"} else if c == "close" {"Close Alloy and discard unsaved work? An in-flight Git operation may still finish."} else if c == "delete" {"Delete this conflicted file and stage the deletion?"} else {"Discard your unsaved draft?"};
-    let handler = if c == "abort-merge" {Fn("abort_merge_now")} else if c == "delete-file" {Fn("delete_file_now")} else if c == "rollback" || c == "rollback-all" {Fn("rollback_now")} else if c == "push" || c == "pull" {Fn("network_confirm")} else if c == "close" {Fn("close_now")} else if c == "delete" {Fn("delete_now")} else {Fn("discard_now")};
-    row([text(label),button(ctx,"Confirm",handler,(),true).with_key("confirmation-confirm").disabled(c!="close" && ctx.get_state("busy")),button(ctx,"Cancel",Fn("cancel"),(),true).with_key("confirmation-cancel").disabled(false)])
+    let label = if c == "abort-merge" {"Abort this Git merge and restore the pre-merge state?"} else if c == "rollback-all" {"Roll back all committed files to HEAD? New files will be kept."} else if c == "delete-file" {`Delete ${ctx.get_state("delete_path")} from disk?`} else if c == "rollback" {`Roll back ${ctx.get_state("rollback_path")} to HEAD?`} else if c == "pull" {"Pull and merge changes from the configured upstream?"} else if c == "close" {"Close Alloy and discard unsaved work? An in-flight Git operation may still finish."} else if c == "delete" {"Delete this conflicted file and stage the deletion?"} else {"Discard your unsaved draft?"};
+    let handler = if c == "abort-merge" {Fn("abort_merge_now")} else if c == "delete-file" {Fn("delete_file_now")} else if c == "rollback" || c == "rollback-all" {Fn("rollback_now")} else if c == "pull" {Fn("network_confirm")} else if c == "close" {Fn("close_now")} else if c == "delete" {Fn("delete_now")} else {Fn("discard_now")};
+    row([text(label),button(ctx,"Confirm",handler,(),true).with_key("confirmation-confirm").disabled(c!="close" && active_busy(ctx)),button(ctx,"Cancel",Fn("cancel"),(),true).with_key("confirmation-cancel").disabled(false)])
         .with_style(style().padding(px(12)).gap(px(10)).items_center().background(theme_color("selection")))
 }
 fn has_message(ctx) { let value = ctx.get_state("commit"); value.trim(); value != "" }
 fn check_box(ctx, label, checked, mixed, handler, payload, enabled) {
     text(if mixed {"−"} else if checked {"✓"} else {""}).with_style(style().width(px(16)).height(px(16)).flex_shrink(false).text_center().font_size(px(12)).radius(px(3)).border(px(1)).border_color(theme_color("text_muted")))
         .accessibility_role("checkbox").accessibility_label(label).accessibility_checked(if mixed {"mixed"} else {checked})
-        .disabled(!enabled || ctx.get_state("busy")).on_click_value(handler,payload)
+        .disabled(!enabled || active_busy(ctx)).on_click_value(handler,payload)
 }
 fn file_group(file) { if file.conflict {"Merge Conflicts"} else if file.index == "?" {"Unversioned Files"} else {"Changes"} }
 fn awake_agents(ctx) {let agents=ctx.get_state("awake_agents");if agents==() {[]} else {agents}}
@@ -1029,7 +1137,7 @@ fn sidebar_file(ctx,f,merging,included,mixed) {
     let row_style = style().height(px(26)).min_height(px(26)).flex_shrink(false).padding_left(px(22)).padding_right(px(6)).gap(px(6)).items_center();
     let row_style = row_style.radius(px(3)).background(if selected {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover")));
     let file_row = row([check_box(ctx,`Stage ${f.path}`,included,mixed,Fn("toggle_include"),f.path,!f.conflict && !merging),label]).with_key(`file-${f.path}`).with_style(row_style);
-    context_menu::ContextMenu(#{key:`file-menu-${f.path}`,label:`Actions for ${f.path}`,trigger:file_row,open:ctx.get_state("file_menu")==f.path,active_value:"open-file",items:[#{kind:"item",value:"open-file",label:"Open",disabled:f.work == "D" || f.index == "D" && f.work == " "},#{kind:"item",value:"open-folder",label:"Open Folder"},#{kind:"separator"},#{kind:"item",value:"add-to-gitignore",label:"Add to .gitignore",disabled:f.path == ".gitignore" || merging || ctx.get_state("busy") || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"rollback",label:"Rollback",disabled:!can_rollback(ctx,f.path) || merging || ctx.get_state("busy") || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"delete-file",label:"Delete",disabled:f.work == "D" || f.index == "D" && f.work == " " || merging || ctx.get_state("busy") || ctx.get_state("selecting") || dirty(ctx)}],on_open_change:Fn("file_menu_open").curry(f.path),on_action:Fn("file_action").curry(f.path)})
+    context_menu::ContextMenu(#{key:`file-menu-${f.path}`,label:`Actions for ${f.path}`,trigger:file_row,open:ctx.get_state("file_menu")==f.path,active_value:"open-file",items:[#{kind:"item",value:"open-file",label:"Open",disabled:f.work == "D" || f.index == "D" && f.work == " "},#{kind:"item",value:"open-folder",label:"Open Folder"},#{kind:"separator"},#{kind:"item",value:"add-to-gitignore",label:"Add to .gitignore",disabled:f.path == ".gitignore" || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"rollback",label:"Rollback",disabled:!can_rollback(ctx,f.path) || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"delete-file",label:"Delete",disabled:f.work == "D" || f.index == "D" && f.work == " " || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)}],on_open_change:Fn("file_menu_open").curry(f.path),on_action:Fn("file_action").curry(f.path)})
 }
 fn sidebar_virtual_row(merging,ctx,payload) {
     let item=payload.item;
@@ -1279,9 +1387,20 @@ fn project_form(ctx) {
 fn project_virtual_row(ctx,payload) {
     let p=payload.item;let s=ctx.get_state("snapshot");
     let active=s!=() && s.root==p.root;
+    let committing=repo_committing(ctx,p.root);
+    let results=commit_result_map(ctx);
+    let finished=if p.root in results {results[p.root]} else {()};
+    let title_items=[text(if active {`✓ ${p.name}`} else {p.name}).with_style(style().font_weight(600).flex_shrink(false))];
+    if committing {
+        title_items.push(text("提交中…").with_style(style().typography("caption").font_weight(600).text_color(theme_color("accent")).flex_shrink(false)));
+    } else if finished!=() {
+        title_items.push(text(if finished.ok {"✓ 已提交"} else {"! 提交失败"}).with_style(style().typography("caption").font_weight(600).text_color(if finished.ok {theme_color("success")} else {theme_color("danger")}).flex_shrink(false)));
+    }
+    title_items.push(small(p.branch));
+    title_items.push(small(p.root).with_style(style().flex_grow().min_width(px(0)).text_ellipsis().overflow_hidden()));
     let counts=if p.error!="" {text("! Repository unavailable · choose to retry").with_style(style().text_color(theme_color("danger")).font_weight(600))} else {git_metrics(`project-status-${p.root}`,p,false)};
     column([
-        row([text(if active {`✓ ${p.name}`} else {p.name}).with_style(style().font_weight(600).flex_shrink(false)),small(p.branch),small(p.root).with_style(style().flex_grow().min_width(px(0)).text_ellipsis().overflow_hidden())]).with_style(style().gap(px(12)).items_center().whitespace_nowrap()),
+        row(title_items).with_style(style().gap(px(12)).items_center().whitespace_nowrap()),
         counts
     ]).with_key(`project-${p.root}`).with_style(style().height(px(54)).min_height(px(54)).flex_shrink(false).padding_x(px(12)).padding_y(px(6)).gap(px(2)).background(if active {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover"))))
     .tab_index(0).on_key_value("enter",Fn("project_choose"),p.root).accessibility_role("button").accessibility_label(`Open project ${p.root}`).on("pointer_up",Fn("project_pointer").curry(p.root)).disabled(ctx.get_state("busy") || ctx.get_state("selecting"))
@@ -1773,7 +1892,7 @@ fn view(ctx) {
     let pathbar = row([
         overlay(text(if s == () {"Projects ▾"} else {`${file_name(s.root)}  ·  ${s.branch}  ▾`}).with_style(style().min_width(px(280)).padding_x(px(10)).padding_y(px(5)).background(theme_color("surface_raised")).hover(style().background(theme_color("surface_hover")))),project_menu(ctx),#{id:"projects-dropdown",kind:"popover",placement:"bottom",open:ctx.get_state("projects_open"),gap:4,modal:false,dismiss_on_escape:true,dismiss_on_outside:true,match_trigger_width:false,initial_focus:"first"}).on_open_change(Fn("projects_toggle")).disabled(ctx.get_state("busy")),
         small(if s == () {"Choose or add a repository"} else {s.root}).with_style(style().flex_grow()),
-        button(ctx,"Add project…",Fn("project_add"),(),true)
+        button(ctx,"Add project…",Fn("project_add"),(),true).disabled(ctx.get_state("busy"))
     ]).with_style(style().padding_x(px(10)).padding_y(px(3)).gap(px(6)).items_center());
     let body = if s == () {
         column([
