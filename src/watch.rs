@@ -3,7 +3,7 @@ use crate::git::{self, Repository};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,7 @@ pub struct RepositoryWatch {
     pub root: PathBuf,
     _watcher: RecommendedWatcher,
     events: Arc<Mutex<Events>>,
+    changed: Arc<Condvar>,
 }
 impl RepositoryWatch {
     pub fn new(repo: &Repository) -> Result<Self, String> {
@@ -40,7 +41,9 @@ impl RepositoryWatch {
             last: Instant::now(),
             error: None,
         }));
+        let changed = Arc::new(Condvar::new());
         let captured = events.clone();
+        let notify_changed = changed.clone();
         let filters = metadata.clone();
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
             let relevant = match &result {
@@ -81,6 +84,7 @@ impl RepositoryWatch {
                 if let Err(error) = result {
                     state.error = Some(error.to_string());
                 }
+                notify_changed.notify_all();
             }
         })
         .map_err(|e| e.to_string())?;
@@ -100,7 +104,46 @@ impl RepositoryWatch {
             root: repo.root.clone(),
             _watcher: watcher,
             events,
+            changed,
         })
+    }
+    /// Block until a coalesced filesystem change arrives beyond `seen`,
+    /// or return `Ok(None)` when `should_stop()` becomes true.
+    pub fn wait_revision(
+        &self,
+        seen: u64,
+        mut should_stop: impl FnMut() -> bool,
+    ) -> Result<Option<u64>, String> {
+        let mut state = self.events.lock().map_err(|e| e.to_string())?;
+        loop {
+            if should_stop() {
+                return Ok(None);
+            }
+            if let Some(error) = state.error.take() {
+                return Err(error);
+            }
+            if state.revision != seen {
+                let quiet_left = Duration::from_millis(350).saturating_sub(state.last.elapsed());
+                let max_left = Duration::from_secs(2).saturating_sub(state.first.elapsed());
+                let wait_for = quiet_left.min(max_left);
+                if wait_for.is_zero() {
+                    state.first = Instant::now();
+                    return Ok(Some(state.revision));
+                }
+                let (guard, _) = self
+                    .changed
+                    .wait_timeout(state, wait_for.min(Duration::from_millis(200)))
+                    .map_err(|e| e.to_string())?;
+                state = guard;
+            } else {
+                state.first = Instant::now();
+                let (guard, _) = self
+                    .changed
+                    .wait_timeout(state, Duration::from_millis(250))
+                    .map_err(|e| e.to_string())?;
+                state = guard;
+            }
+        }
     }
     /// The caller acknowledges only results actually applied to the UI.
     pub fn revision(&self, seen: u64) -> Result<Option<u64>, String> {
@@ -155,5 +198,18 @@ mod tests {
         let renamed = wait(&watch, staged);
         std::fs::remove_file(dir.path().join("renamed.txt")).unwrap();
         assert!(wait(&watch, renamed) > renamed);
+    }
+
+    #[test]
+    fn wait_revision_blocks_until_change_and_stops_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        git::run(dir.path(), &["init", "-b", "main"], None).unwrap();
+        let repo = Repository::open(dir.path().to_str().unwrap()).unwrap();
+        let watch = RepositoryWatch::new(&repo).unwrap();
+        let baseline = watch.wait_revision(0, || false).unwrap().unwrap();
+        assert_eq!(watch.wait_revision(baseline, || true).unwrap(), None);
+        std::fs::write(dir.path().join("push.txt"), "hello").unwrap();
+        let next = watch.wait_revision(baseline, || false).unwrap().unwrap();
+        assert!(next > baseline);
     }
 }

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
@@ -22,7 +22,7 @@ pub struct Agent {
     pub source: String,
 }
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize)]
 pub struct Status {
     pub enabled: bool,
     pub active: bool,
@@ -34,12 +34,46 @@ struct State {
     status: Status,
     assertion: Option<power::Assertion>,
     generation: u64,
+    version: u64,
     stop: bool,
 }
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    status_changed: Condvar,
+}
+#[derive(Clone)]
+pub struct AwakeWatcher {
+    shared: Arc<Shared>,
+}
+impl AwakeWatcher {
+    pub fn snapshot(&self) -> (u64, Status) {
+        let state = self.shared.state.lock().unwrap();
+        (state.version, state.status.clone())
+    }
+    /// Block until `Status` changes beyond `seen_version`, or return `None` when stopped.
+    pub fn wait_change(
+        &self,
+        seen_version: u64,
+        mut should_stop: impl FnMut() -> bool,
+    ) -> Option<(u64, Status)> {
+        let mut state = self.shared.state.lock().unwrap();
+        loop {
+            if state.stop || should_stop() {
+                return None;
+            }
+            if state.version != seen_version {
+                return Some((state.version, state.status.clone()));
+            }
+            let (guard, _) = self
+                .shared
+                .status_changed
+                .wait_timeout(state, Duration::from_millis(250))
+                .unwrap();
+            state = guard;
+        }
+    }
 }
 pub struct Monitor {
     shared: Arc<Shared>,
@@ -58,13 +92,23 @@ impl Monitor {
     pub fn status(&self) -> Status {
         self.shared.state.lock().unwrap().status.clone()
     }
+    pub fn watcher(&self) -> AwakeWatcher {
+        AwakeWatcher {
+            shared: self.shared.clone(),
+        }
+    }
     pub fn set_enabled(&self, enabled: bool) -> Status {
         let mut state = self.shared.state.lock().unwrap();
         state.generation += 1;
+        let changed = state.status.enabled != enabled || state.status.active;
         state.status.enabled = enabled;
         state.status.active = false;
         // Release synchronously even when a probe is in flight.
         state.assertion = None;
+        if changed {
+            state.version += 1;
+            self.shared.status_changed.notify_all();
+        }
         self.shared.wake.notify_all();
         state.status.clone()
     }
@@ -76,6 +120,7 @@ impl Drop for Monitor {
             state.stop = true;
             state.assertion = None;
             self.shared.wake.notify_all();
+            self.shared.status_changed.notify_all();
         }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -114,9 +159,18 @@ fn monitor(shared: Arc<Shared>) {
                 Err(error) => errors.push(error),
             }
         }
-        state.status.active = state.assertion.is_some();
-        state.status.agents = agents;
-        state.status.error = errors.join("; ");
+        let active = state.assertion.is_some();
+        let error = errors.join("; ");
+        if state.status.active != active
+            || state.status.agents != agents
+            || state.status.error != error
+        {
+            state.status.active = active;
+            state.status.agents = agents;
+            state.status.error = error;
+            state.version += 1;
+            shared.status_changed.notify_all();
+        }
         // Use a predicate to avoid lost notifications during rapid off/on toggles.
         let _ = shared
             .wake
@@ -173,6 +227,21 @@ mod tests {
             1,
             "turning prevention off must retain the live count/list"
         );
+    }
+    #[test]
+    fn watcher_emits_only_on_status_change_and_stops() {
+        let monitor = Monitor::new(false);
+        let watcher = monitor.watcher();
+        let (v0, s0) = watcher.snapshot();
+        assert!(!s0.enabled);
+        assert!(watcher.wait_change(v0, || true).is_none());
+        monitor.set_enabled(true);
+        let (v1, s1) = watcher.wait_change(v0, || false).unwrap();
+        assert!(v1 > v0);
+        assert!(s1.enabled);
+        // Repeating the same state does not bump version.
+        monitor.set_enabled(true);
+        assert!(watcher.wait_change(v1, || true).is_none());
     }
     #[test]
     fn counts_agents_in_one_project() {

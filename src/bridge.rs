@@ -1,7 +1,8 @@
 use alloy::git::{self, Repository};
 use gpui_rhai::{
     AsyncCapabilityHandler, CapabilityDescriptor, CapabilityHandler, CapabilityId,
-    CapabilityMethod, ScriptViewExtension, TaskWork, UiRuntimeState, UiValue, ValueSchema,
+    CapabilityMethod, ScriptViewExtension, SubscriptionCapabilityHandler, SubscriptionWork,
+    TaskWork, UiRuntimeState, UiValue, ValueSchema,
 };
 use serde_json::{Value, json};
 use std::{
@@ -77,60 +78,74 @@ fn repo_gate(
 }
 impl ScriptViewExtension for GitExtension {
     fn configure_runtime(&self, runtime: &mut UiRuntimeState) -> Result<(), String> {
+        let audio_descriptor = CapabilityDescriptor {
+            id: CapabilityId::parse("alloy.audio").map_err(|e| e.to_string())?,
+            version: semver::Version::new(1, 0, 0),
+            methods: ["status", "toggle", "restart", "stop", "subscribe"]
+                .into_iter()
+                .map(|name| {
+                    (
+                        name.into(),
+                        CapabilityMethod {
+                            input: ValueSchema::UiValue,
+                            output: ValueSchema::UiValue,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let audio = crate::audio_player::AudioPlayer::default();
         runtime
             .capabilities
-            .register(
-                CapabilityDescriptor {
-                    id: CapabilityId::parse("alloy.audio").map_err(|e| e.to_string())?,
-                    version: semver::Version::new(1, 0, 0),
-                    methods: ["status", "toggle", "restart", "stop"]
-                        .into_iter()
-                        .map(|name| {
-                            (
-                                name.into(),
-                                CapabilityMethod {
-                                    input: ValueSchema::UiValue,
-                                    output: ValueSchema::UiValue,
-                                },
-                            )
-                        })
-                        .collect(),
-                },
-                crate::audio_player::AudioPlayer::default(),
-            )
+            .register(audio_descriptor.clone(), audio.clone())
             .map_err(|e| e.to_string())?;
         runtime
             .capabilities
-            .register(
-                CapabilityDescriptor {
-                    id: CapabilityId::parse("alloy.awake").map_err(|e| e.to_string())?,
-                    version: semver::Version::new(1, 0, 0),
-                    methods: BTreeMap::from([
-                        (
-                            "status".into(),
-                            CapabilityMethod {
-                                input: ValueSchema::Null,
-                                output: ValueSchema::UiValue,
-                            },
-                        ),
-                        (
-                            "set_enabled".into(),
-                            CapabilityMethod {
-                                input: ValueSchema::UiValue,
-                                output: ValueSchema::UiValue,
-                            },
-                        ),
-                    ]),
-                },
-                AwakeCapabilities::new(
-                    self.fixture.is_none(),
-                    if self.fixture.is_none() {
-                        Some(alloy::preferences::store_path()?)
-                    } else {
-                        None
+            .register_subscription(audio_descriptor, audio)
+            .map_err(|e| e.to_string())?;
+        let awake_descriptor = CapabilityDescriptor {
+            id: CapabilityId::parse("alloy.awake").map_err(|e| e.to_string())?,
+            version: semver::Version::new(1, 0, 0),
+            methods: BTreeMap::from([
+                (
+                    "status".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::Null,
+                        output: ValueSchema::UiValue,
                     },
-                )?,
-            )
+                ),
+                (
+                    "set_enabled".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::UiValue,
+                        output: ValueSchema::UiValue,
+                    },
+                ),
+                (
+                    "subscribe".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::Null,
+                        output: ValueSchema::UiValue,
+                    },
+                ),
+            ]),
+        };
+        let awake = AwakeCapabilities::new(
+            self.fixture.is_none(),
+            if self.fixture.is_none() {
+                Some(alloy::preferences::store_path()?)
+            } else {
+                None
+            },
+        )?;
+        let awake_watcher = awake.monitor.watcher();
+        runtime
+            .capabilities
+            .register(awake_descriptor.clone(), awake)
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register_subscription(awake_descriptor, AwakeSubscription(awake_watcher))
             .map_err(|e| e.to_string())?;
         runtime
             .capabilities
@@ -288,20 +303,37 @@ impl ScriptViewExtension for GitExtension {
             )
             .map_err(|e| e.to_string())?;
 
+        let git_descriptor = CapabilityDescriptor {
+            id: CapabilityId::parse("alloy.git").map_err(|e| e.to_string())?,
+            version: semver::Version::new(1, 0, 0),
+            methods: BTreeMap::from([
+                (
+                    "execute".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::UiValue,
+                        output: ValueSchema::UiValue,
+                    },
+                ),
+                (
+                    "watch".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::UiValue,
+                        output: ValueSchema::UiValue,
+                    },
+                ),
+                (
+                    "project_summaries".into(),
+                    CapabilityMethod {
+                        input: ValueSchema::Null,
+                        output: ValueSchema::UiValue,
+                    },
+                ),
+            ]),
+        };
         runtime
             .capabilities
             .register_async(
-                CapabilityDescriptor {
-                    id: CapabilityId::parse("alloy.git").map_err(|e| e.to_string())?,
-                    version: semver::Version::new(1, 0, 0),
-                    methods: BTreeMap::from([(
-                        "execute".into(),
-                        CapabilityMethod {
-                            input: ValueSchema::UiValue,
-                            output: ValueSchema::UiValue,
-                        },
-                    )]),
-                },
+                git_descriptor.clone(),
                 Handler {
                     watcher: Arc::new(Mutex::new(None)),
                     initial: self.initial.clone(),
@@ -309,7 +341,107 @@ impl ScriptViewExtension for GitExtension {
                     repo_gates: Arc::new(Mutex::new(HashMap::new())),
                 },
             )
+            .map_err(|e| e.to_string())?;
+        runtime
+            .capabilities
+            .register_subscription(
+                git_descriptor,
+                GitWatchSubscription {
+                    live: self.fixture.is_none(),
+                },
+            )
             .map_err(|e| e.to_string())
+    }
+}
+struct GitWatchSubscription {
+    live: bool,
+}
+impl SubscriptionCapabilityHandler for GitWatchSubscription {
+    fn subscribe(&mut self, method: &str, input: UiValue) -> Result<SubscriptionWork, String> {
+        if method == "project_summaries" {
+            let live = self.live;
+            return Ok(SubscriptionWork::new(move |emitter| {
+                if !live {
+                    while emitter.close_reason().is_none() {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    return;
+                }
+                let mut last: Option<Value> = None;
+                let interval = std::time::Duration::from_secs(60);
+                while emitter.close_reason().is_none() {
+                    let deadline = std::time::Instant::now() + interval;
+                    while std::time::Instant::now() < deadline {
+                        if emitter.close_reason().is_some() {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    if let Ok(path) = alloy::projects::store_path()
+                        && let Ok(projects) = alloy::projects::Projects::read(&path)
+                    {
+                        let current = json!({"projects": projects.overview()});
+                        if last.as_ref() != Some(&current) {
+                            last = Some(current.clone());
+                            if emitter.emit_blocking(to_ui(current)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        if method != "watch" {
+            return Err("Unknown git subscription method".into());
+        }
+        let data = from_ui(input);
+        let root = string(&data, "root").to_owned();
+        let live = self.live;
+        Ok(SubscriptionWork::new(move |emitter| {
+            if !live || root.is_empty() {
+                while emitter.close_reason().is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                return;
+            }
+            let watch = match Repository::open(&root)
+                .and_then(|repo| alloy::watch::RepositoryWatch::new(&repo))
+            {
+                Ok(watch) => watch,
+                Err(error) => {
+                    let _ = emitter.emit_blocking(to_ui(json!({
+                        "watch_root": root,
+                        "error": error
+                    })));
+                    return;
+                }
+            };
+            let mut seen = 1u64;
+            while emitter.close_reason().is_none() {
+                match watch.wait_revision(seen, || emitter.close_reason().is_some()) {
+                    Ok(Some(revision)) => {
+                        seen = revision;
+                        if emitter
+                            .emit_blocking(to_ui(json!({
+                                "watch_root": root,
+                                "revision": revision
+                            })))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = emitter.emit_blocking(to_ui(json!({
+                            "watch_root": root,
+                            "error": error
+                        })));
+                        break;
+                    }
+                }
+            }
+        }))
     }
 }
 impl AsyncCapabilityHandler for Handler {
@@ -343,6 +475,17 @@ impl AsyncCapabilityHandler for Handler {
             }
             let per_repo = repo_gate(&repo_gates, string(&data, "root"))?;
             let _guard = per_repo.lock().map_err(|e| e.to_string())?;
+            if op == "watch_refresh" {
+                let mut refresh = data.clone();
+                refresh["op"] = json!("refresh");
+                let update = execute(&refresh, &initial, &gate)?;
+                return Ok(to_ui(json!({
+                    "watch_root": data["root"],
+                    "watch_epoch": data["epoch"],
+                    "revision": data["revision"],
+                    "update": update
+                })));
+            }
             if op == "watch" {
                 let mut current = watcher.lock().map_err(|e| e.to_string())?;
                 let root = std::path::Path::new(string(&data, "root"));
@@ -987,6 +1130,34 @@ impl CapabilityHandler for ThemeCapabilities {
             },
             _ => Err("Unknown theme method".into()),
         }
+    }
+}
+struct AwakeSubscription(alloy::awake::AwakeWatcher);
+impl SubscriptionCapabilityHandler for AwakeSubscription {
+    fn subscribe(&mut self, method: &str, _input: UiValue) -> Result<SubscriptionWork, String> {
+        if method != "subscribe" {
+            return Err("Unknown keep-awake subscription method".into());
+        }
+        let watcher = self.0.clone();
+        Ok(SubscriptionWork::new(move |emitter| {
+            let (mut version, initial) = watcher.snapshot();
+            if let Ok(value) = serde_json::to_value(initial)
+                && emitter.emit_blocking(to_ui(value)).is_err()
+            {
+                return;
+            }
+            while let Some((next_version, status)) =
+                watcher.wait_change(version, || emitter.close_reason().is_some())
+            {
+                version = next_version;
+                let Ok(value) = serde_json::to_value(status) else {
+                    continue;
+                };
+                if emitter.emit_blocking(to_ui(value)).is_err() {
+                    break;
+                }
+            }
+        }))
     }
 }
 struct AwakeCapabilities {

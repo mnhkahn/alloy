@@ -11,10 +11,9 @@ import "components/code_viewer" as code;
 fn string_field(value) { #{ schema: #{ type: "string" }, "default": #{ type: "string", value: value } } }
 fn bool_field(value) { #{ schema: #{ type: "bool" }, "default": #{ type: "bool", value: value } } }
 fn state_schema() { #{ fields: #{
-    watch_tick_id: #{schema:#{type:"integer"}, "default":#{type:"integer",value:0}},
     watch_epoch: #{schema:#{type:"integer"}, "default":#{type:"integer",value:0}},
     watch_seen: #{schema:#{type:"integer"}, "default":#{type:"integer",value:0}},
-    watch_pending: bool_field(false), watch_root: string_field(""),
+    watch_pending: bool_field(false), watch_deferred: bool_field(false), watch_root: string_field(""),
     awake_enabled: bool_field(false), awake_active: bool_field(false), awake_detail: string_field("勾选后，在 Codex、Kimi、OpenCode 或 Claude Code 工作时保持系统和屏幕唤醒，防止闲置熄屏后自动锁屏。"),
     awake_open: bool_field(false), awake_error: string_field(""),
     awake_agents: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
@@ -65,7 +64,7 @@ fn state_schema() { #{ fields: #{
     tree_preview_id: #{schema:#{type:"integer"}, "default":#{type:"integer",value:0}},
     tree_file: string_field(""), tree_preview_error: string_field(""),
     tree_document: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
-    file_menu: string_field(""), rollback_path: string_field(""), delete_path: string_field(""),
+    file_menu: string_field(""), file_menu_anchor: #{schema:#{type:"ui_value"}, "default":#{type:"null"}}, rollback_path: string_field(""), delete_path: string_field(""),
     committed_paths: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     operation_error: string_field(""), operation_error_copied: bool_field(false),
     copied_path: string_field(""),
@@ -346,22 +345,36 @@ fn commit_finished(repo_root, op, ctx, result) {
     }
     if op == "ai_commit" && keep && !("sensitive_review" in result) && !("tag_retry" in result) {load_selection(ctx,path,staged);}
 }
-fn sync_update_guard(ctx) {let s=ctx.get_state("snapshot");ctx.call_capability("alloy.update","guard",#{blocked:watch_blocked(ctx) || has_committing_repos(ctx) || (s!=() && s.merging)});}
+fn sync_update_guard(ctx) {
+ let s=ctx.get_state("snapshot");
+ let blocked=watch_blocked(ctx);
+ ctx.call_capability("alloy.update","guard",#{blocked:blocked || has_committing_repos(ctx) || (s!=() && s.merging)});
+ if !blocked && ctx.get_state("watch_deferred") && !ctx.get_state("watch_pending") {
+  watch_trigger(ctx,ctx.get_state("watch_seen")+1);
+ }
+}
 fn watch_invalidate(ctx) {ctx.set_state("watch_epoch",ctx.get_state("watch_epoch")+1);}
 fn watch_blocked(ctx) {active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx) || ctx.get_state("confirm") != ""}
-fn watch_tick(ctx,payload) {
- ctx.set_state("watch_tick_id",ctx.get_state("watch_tick_id")+1);
- awake_update(ctx,ctx.call_capability("alloy.awake","status",()));
- ctx.set_state("audio_status",ctx.call_capability("alloy.audio","status",()));
- sync_update_guard(ctx);
- if ctx.get_state("watch_tick_id") % 12 == 1 {refresh_project_summaries(ctx,());}
- if ctx.get_state("acp_page_open") {return;}
+fn watch_trigger(ctx,revision) {
+ if ctx.get_state("acp_page_open") {ctx.set_state("watch_deferred",true);return;}
  let s=ctx.get_state("snapshot");
- if s == () || ctx.get_state("watch_pending") || watch_blocked(ctx) {return;}
+ if s == () {return;}
+ if ctx.get_state("watch_pending") || watch_blocked(ctx) {ctx.set_state("watch_deferred",true);return;}
  if ctx.get_state("watch_root") != s.root {ctx.set_state("watch_root",s.root);ctx.set_state("watch_seen",0);}
  let d=ctx.get_state("doc");
+ ctx.set_state("watch_deferred",false);
  ctx.set_state("watch_pending",true);
- ctx.start_task("alloy.git","execute",#{op:"watch",root:s.root,path:if d==() {""} else {d.path},staged:ctx.get_state("tab")=="staged",seen:ctx.get_state("watch_seen"),epoch:ctx.get_state("watch_epoch")},Fn("watch_loaded"),Fn("watch_failed"));
+ ctx.start_task("alloy.git","execute",#{op:"watch_refresh",root:s.root,path:if d==() {""} else {d.path},staged:ctx.get_state("tab")=="staged",revision:revision,epoch:ctx.get_state("watch_epoch")},Fn("watch_loaded"),Fn("watch_failed"));
+}
+fn watch_event(ctx,payload) {
+ if payload == () {return;}
+ if "error" in payload {status(ctx,`Auto-refresh: ${payload.error}`);return;}
+ let s=ctx.get_state("snapshot");
+ if s == () || payload.watch_root != s.root {return;}
+ watch_trigger(ctx,payload.revision);
+}
+fn audio_pushed(ctx,status) {
+ if ctx.get_state("audio_status") != status {ctx.set_state("audio_status",status);}
 }
 fn watch_failed(ctx,error) {ctx.set_state("watch_pending",false);status(ctx,`Auto-refresh: ${error}`);}
 fn watch_loaded(ctx,result) {
@@ -371,12 +384,17 @@ fn watch_loaded(ctx,result) {
  if result.revision==() {return;}
  ctx.set_state("watch_seen",result.revision);
  let update=result.update;
- if update==() {return;}
- if ctx.get_state("doc")==() {update.document=();}
- if s==update.snapshot && ctx.get_state("doc")==update.document {return;}
- let message=ctx.get_state("message"); let editing=ctx.get_state("editor"); let tab=ctx.get_state("tab");
- loaded(ctx,update);
- ctx.set_state("message",message);ctx.set_state("editor",editing);ctx.set_state("tab",tab);
+ if update!=() {
+  if ctx.get_state("doc")==() {update.document=();}
+  if s!=update.snapshot || ctx.get_state("doc")!=update.document {
+   let message=ctx.get_state("message"); let editing=ctx.get_state("editor"); let tab=ctx.get_state("tab");
+   loaded(ctx,update);
+   ctx.set_state("message",message);ctx.set_state("editor",editing);ctx.set_state("tab",tab);
+  }
+ }
+ if ctx.get_state("watch_deferred") && !watch_blocked(ctx) {
+  watch_trigger(ctx,ctx.get_state("watch_seen")+1);
+ }
 }
 fn guard(ctx) {
     if ctx.get_state("selecting") { return false; }
@@ -495,7 +513,7 @@ fn projects_loaded(ctx, result) {
 fn projects_failed(ctx, error) { ctx.set_state("projects_loading",false); if ctx.get_state("acp_page_open") {acp_status(ctx,`无法加载 ACP 配置：${error}`);} else {status(ctx,`Cannot refresh projects: ${error}`);} }
 fn projects_toggle(ctx, value) {
     ctx.set_state("projects_open",value);
-    // The cached list opens immediately; the timer owns background refreshes.
+    // The cached list opens immediately; the background subscription owns refreshes.
 }
 fn acp_page_open(ctx, payload) {
     ctx.set_state("acp_page_open",true);
@@ -506,7 +524,7 @@ fn acp_page_open(ctx, payload) {
         ctx.set_state("projects_loading",true); ctx.start_task("alloy.git","execute",#{op:"projects"},Fn("projects_loaded"),Fn("projects_failed"));
     }
 }
-fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");ctx.set_state("acp_page_open",false);}
+fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");ctx.set_state("acp_page_open",false);sync_update_guard(ctx);}
 fn theme_list(ctx) {let themes=ctx.get_state("themes"); if themes==() {[]} else {themes}}
 fn apply_theme(ctx, id) {
     let themes=theme_list(ctx);
@@ -716,6 +734,12 @@ fn refresh(ctx, payload) {
     if guard(ctx) && ctx.get_state("snapshot") != () { request(ctx, "refresh", #{default_selection:true}); }
 }
 fn file_menu_open(path, ctx, open) { ctx.set_state("file_menu",if open {path} else {""}); }
+fn file_context_request(path, ctx, event) {
+    if event.button != "right" { return propagate(); }
+    ctx.set_state("file_menu_anchor", #{ x: event.window.x, y: event.window.y, width: 0.0, height: 0.0 });
+    ctx.set_state("file_menu", path);
+    event_response().prevent_default().stop()
+}
 fn can_rollback(ctx, path) { let paths=ctx.get_state("committed_paths"); if paths==() {return false;} for file in ctx.get_state("snapshot").files {if file.path==path {return paths.contains(path) || paths.contains(file.old_path);}} false }
 fn file_action(path, ctx, action) {
     ctx.set_state("file_menu", "");
@@ -1062,11 +1086,13 @@ fn check_box(ctx, label, checked, mixed, handler, payload, enabled) {
 fn file_group(file) { if file.conflict {"Merge Conflicts"} else if file.index == "?" {"Unversioned Files"} else {"Changes"} }
 fn awake_agents(ctx) {let agents=ctx.get_state("awake_agents");if agents==() {[]} else {agents}}
 fn awake_update(ctx,result) {
-    ctx.set_state("awake_enabled",result.enabled);ctx.set_state("awake_active",result.active);
-    ctx.set_state("awake_agents",result.agents);ctx.set_state("awake_error",result.error);
+    if ctx.get_state("awake_enabled")!=result.enabled {ctx.set_state("awake_enabled",result.enabled);}
+    if ctx.get_state("awake_active")!=result.active {ctx.set_state("awake_active",result.active);}
+    if ctx.get_state("awake_agents")!=result.agents {ctx.set_state("awake_agents",result.agents);}
+    if ctx.get_state("awake_error")!=result.error {ctx.set_state("awake_error",result.error);}
     let detail=if !result.enabled {"防休眠已关闭；勾选后在 Agent 工作时保持系统唤醒。"} else if result.active {"正在保持系统和屏幕唤醒，防止闲置熄屏后自动锁屏；仍可手动锁屏。"} else {"防休眠已启用，等待 Agent 开始工作。"};
     if result.error!="" {detail+=" 检测异常："+result.error;}
-    ctx.set_state("awake_detail",detail);
+    if ctx.get_state("awake_detail")!=detail {ctx.set_state("awake_detail",detail);}
 }
 fn awake_toggle(ctx,payload) {
     try {
@@ -1136,8 +1162,10 @@ fn sidebar_file(ctx,f,merging,included,mixed) {
         .with_key(`file-label-${f.path}`).accessibility_label(f.path).on_click_value(Fn("select"),f.path).disabled(navigation_blocked(ctx));
     let row_style = style().height(px(26)).min_height(px(26)).flex_shrink(false).padding_left(px(22)).padding_right(px(6)).gap(px(6)).items_center();
     let row_style = row_style.radius(px(3)).background(if selected {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover")));
-    let file_row = row([check_box(ctx,`Stage ${f.path}`,included,mixed,Fn("toggle_include"),f.path,!f.conflict && !merging),label]).with_key(`file-${f.path}`).with_style(row_style);
-    context_menu::ContextMenu(#{key:`file-menu-${f.path}`,label:`Actions for ${f.path}`,trigger:file_row,open:ctx.get_state("file_menu")==f.path,active_value:"open-file",items:[#{kind:"item",value:"open-file",label:"Open",disabled:f.work == "D" || f.index == "D" && f.work == " "},#{kind:"item",value:"open-folder",label:"Open Folder"},#{kind:"separator"},#{kind:"item",value:"add-to-gitignore",label:"Add to .gitignore",disabled:f.path == ".gitignore" || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"rollback",label:"Rollback",disabled:!can_rollback(ctx,f.path) || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"delete-file",label:"Delete",disabled:f.work == "D" || f.index == "D" && f.work == " " || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)}],on_open_change:Fn("file_menu_open").curry(f.path),on_action:Fn("file_action").curry(f.path)})
+    let file_row = row([check_box(ctx,`Stage ${f.path}`,included,mixed,Fn("toggle_include"),f.path,!f.conflict && !merging),label]).with_key(`file-${f.path}`).with_style(row_style).on("pointer_down",Fn("file_context_request").curry(f.path));
+    if ctx.get_state("file_menu") != f.path { return file_row; }
+    let anchor = ctx.get_state("file_menu_anchor");
+    menu::Menu(#{key:`file-menu-${f.path}`,label:`Actions for ${f.path}`,trigger:file_row,open:true,active_value:"open-file",anchor:if anchor == () { #{x:0.0,y:0.0,width:0.0,height:0.0} } else { anchor },activate_on_trigger:false,items:[#{kind:"item",value:"open-file",label:"Open",disabled:f.work == "D" || f.index == "D" && f.work == " "},#{kind:"item",value:"open-folder",label:"Open Folder"},#{kind:"separator"},#{kind:"item",value:"add-to-gitignore",label:"Add to .gitignore",disabled:f.path == ".gitignore" || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"rollback",label:"Rollback",disabled:!can_rollback(ctx,f.path) || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)},#{kind:"item",value:"delete-file",label:"Delete",disabled:f.work == "D" || f.index == "D" && f.work == " " || merging || active_busy(ctx) || ctx.get_state("selecting") || dirty(ctx)}],on_open_change:Fn("file_menu_open").curry(f.path),on_action:Fn("file_action").curry(f.path)})
 }
 fn sidebar_virtual_row(merging,ctx,payload) {
     let item=payload.item;
@@ -1232,7 +1260,7 @@ fn sidebar(ctx,s) {
         if virtualized {sidebar_virtual_list(ctx,s,items)}
         else {column(items).with_key("file-list").with_style(style().flex_grow().min_height(px(0)).overflow_y_scroll())},
         column(footer).with_style(style().border_top(px(1)).border_color(theme_color("border")).padding_top(px(6)).gap(px(5)))
-    ]).with_style(style().width(px(350)).flex_shrink(false).padding(px(6)).gap(px(4)).border_right(px(1)).border_color(theme_color("border")).background(theme_color("surface_raised")))
+    ]).with_style(style().width(px(350)).min_height(px(0)).flex_shrink(false).padding(px(6)).gap(px(4)).border_right(px(1)).border_color(theme_color("border")).background(theme_color("surface_raised")))
 }
 fn diff_path_bar(ctx,path,old_path,key) {
     let root=ctx.get_state("snapshot").root;
@@ -1441,8 +1469,9 @@ fn acp_config_page(ctx) {
         input::Input(#{key:"acp-agent-command",label:"命令字符串",value:ctx.get_state("acp_new_command"),placeholder:"opencode acp",on_change:Fn("acp_new_command_change"),on_submit:Fn("acp_add_agent"),disabled:ctx.get_state("busy")}),
         small("命令支持参数及引号，例如 opencode acp。")
     ]};
+    let active_root = if ctx.get_state("snapshot") == () {""} else {ctx.get_state("snapshot").root};
     column([
-        watch_timer::WatchTimer(#{key:"watch-timer",sequence:ctx.get_state("watch_tick_id"),on_tick:Fn("watch_tick")}),
+        watch_timer::WatchTimer(#{key:"watch-timer",root:active_root,on_watch:Fn("watch_event"),on_awake:Fn("awake_update"),on_audio:Fn("audio_pushed"),on_summaries:Fn("project_summaries_loaded")}),
         row([button(ctx,"← Back",Fn("acp_page_close"),(),true),text("Settings").with_style(style().font_size(px(18)).font_weight(700))]).with_style(style().gap(px(12)).items_center()),
         theme_settings_section(ctx),
         text("AI configuration").with_style(style().font_size(px(16)).font_weight(700)),
@@ -1904,7 +1933,8 @@ fn view(ctx) {
             small("Full-context diffs  /  Editable results  /  Three-way conflict resolution")
         ]).with_style(style().flex_grow().justify_center().padding(px(90)).gap(px(20)))
     } else if ctx.get_state("tree_mode") {tree_view(ctx,s)} else if ctx.get_state("log_mode") {history_view(ctx,s)} else { row(if ctx.get_state("sidebar_visible") {[sidebar(ctx,s),content(ctx)]} else {[content(ctx)]}).with_style(style().flex_grow().min_height(px(0)).min_width(px(0))) };
-    column([watch_timer::WatchTimer(#{key:"watch-timer",sequence:ctx.get_state("watch_tick_id"),on_tick:Fn("watch_tick")}),header,pathbar,project_form(ctx),palette_view(ctx),error_banner(ctx),confirmation(ctx),body,
+    let active_root = if s == () {""} else {s.root};
+    column([watch_timer::WatchTimer(#{key:"watch-timer",root:active_root,on_watch:Fn("watch_event"),on_awake:Fn("awake_update"),on_audio:Fn("audio_pushed"),on_summaries:Fn("project_summaries_loaded")}),header,pathbar,project_form(ctx),palette_view(ctx),error_banner(ctx),confirmation(ctx),body,
         status_bar(ctx,s)
     ]).with_style(style().font_size(px(13)).line_height(px(18)).width(relative(1)).height(relative(1)).min_width(px(0)).min_height(px(0)).background(theme_color("surface")).text_color(theme_color("text_primary")))
 }

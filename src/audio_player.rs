@@ -1,6 +1,10 @@
 //! A single native player: switching versions always releases the previous audio.
-use gpui_rhai::{CapabilityHandler, UiValue};
+use gpui_rhai::{CapabilityHandler, SubscriptionCapabilityHandler, SubscriptionWork, UiValue};
 use serde_json::json;
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+};
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
@@ -14,11 +18,12 @@ unsafe extern "C" {
     fn alloy_audio_duration(handle: usize) -> f64;
 }
 #[derive(Default)]
-pub struct AudioPlayer {
+struct AudioState {
     handle: usize,
     asset: String,
+    closed: bool,
 }
-impl AudioPlayer {
+impl AudioState {
     fn stop(&mut self) {
         #[cfg(target_os = "macos")]
         if self.handle != 0 {
@@ -29,58 +34,7 @@ impl AudioPlayer {
         self.handle = 0;
         self.asset.clear();
     }
-}
-impl Drop for AudioPlayer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-impl CapabilityHandler for AudioPlayer {
-    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
-        if !matches!(method, "status" | "stop" | "toggle" | "restart") {
-            return Err("Unknown audio method".into());
-        }
-        if method == "stop" {
-            self.stop();
-        }
-        #[cfg(target_os = "macos")]
-        if matches!(method, "toggle" | "restart") {
-            let UiValue::String(asset) = input else {
-                return Err("Expected audio asset".into());
-            };
-            if !asset.starts_with("audio-") {
-                return Err("Invalid audio asset".into());
-            }
-            if self.asset != asset {
-                self.stop();
-                let (_, bytes) = alloy::preview::load_asset(&asset)?;
-                let playable = if alloy::audio::is_ogg(&bytes) {
-                    alloy::audio::decode_ogg_to_wav(&bytes)?
-                } else {
-                    bytes
-                };
-                self.handle = unsafe { alloy_audio_create(playable.as_ptr(), playable.len()) };
-                if self.handle == 0 {
-                    return Err("Cannot decode this audio file. The file may be damaged or its codec unsupported.".into());
-                }
-                self.asset = asset;
-            }
-            unsafe {
-                if method == "restart" {
-                    alloy_audio_rewind(self.handle);
-                }
-                if method == "toggle" && alloy_audio_playing(self.handle) != 0 {
-                    alloy_audio_pause(self.handle);
-                } else if alloy_audio_play(self.handle) == 0 {
-                    return Err("Cannot start audio playback.".into());
-                }
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        if matches!(method, "toggle" | "restart") {
-            let _ = input;
-            return Err("Audio playback is available on macOS.".into());
-        }
+    fn snapshot(&self) -> (bool, UiValue) {
         let (mut playing, mut position, mut duration) = (false, 0.0, 0.0);
         #[cfg(target_os = "macos")]
         if self.handle != 0 {
@@ -90,9 +44,121 @@ impl CapabilityHandler for AudioPlayer {
                 duration = alloy_audio_duration(self.handle);
             }
         }
-        Ok(crate::bridge::to_ui(
-            json!({"asset":self.asset,"playing":playing,"position":position,"duration":duration}),
-        ))
+        (
+            playing,
+            crate::bridge::to_ui(
+                json!({"asset":self.asset,"playing":playing,"position":position,"duration":duration}),
+            ),
+        )
+    }
+}
+impl Drop for AudioState {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+#[derive(Clone, Default)]
+pub struct AudioPlayer {
+    shared: Arc<(Mutex<AudioState>, Condvar)>,
+}
+impl CapabilityHandler for AudioPlayer {
+    fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if !matches!(method, "status" | "stop" | "toggle" | "restart") {
+            return Err("Unknown audio method".into());
+        }
+        let (lock, changed) = &*self.shared;
+        let mut state = lock.lock().map_err(|e| e.to_string())?;
+        if method == "stop" {
+            state.stop();
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(method, "toggle" | "restart") {
+            let UiValue::String(asset) = input else {
+                return Err("Expected audio asset".into());
+            };
+            if !asset.starts_with("audio-") {
+                return Err("Invalid audio asset".into());
+            }
+            if state.asset != asset {
+                state.stop();
+                let (_, bytes) = alloy::preview::load_asset(&asset)?;
+                let playable = if alloy::audio::is_ogg(&bytes) {
+                    alloy::audio::decode_ogg_to_wav(&bytes)?
+                } else {
+                    bytes
+                };
+                state.handle = unsafe { alloy_audio_create(playable.as_ptr(), playable.len()) };
+                if state.handle == 0 {
+                    return Err("Cannot decode this audio file. The file may be damaged or its codec unsupported.".into());
+                }
+                state.asset = asset;
+            }
+            unsafe {
+                if method == "restart" {
+                    alloy_audio_rewind(state.handle);
+                }
+                if method == "toggle" && alloy_audio_playing(state.handle) != 0 {
+                    alloy_audio_pause(state.handle);
+                } else if alloy_audio_play(state.handle) == 0 {
+                    return Err("Cannot start audio playback.".into());
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        if matches!(method, "toggle" | "restart") {
+            let _ = input;
+            return Err("Audio playback is available on macOS.".into());
+        }
+        let (_, status) = state.snapshot();
+        drop(state);
+        if method != "status" {
+            changed.notify_all();
+        }
+        Ok(status)
+    }
+}
+impl SubscriptionCapabilityHandler for AudioPlayer {
+    fn subscribe(&mut self, method: &str, _input: UiValue) -> Result<SubscriptionWork, String> {
+        if method != "subscribe" {
+            return Err("Unknown audio subscription method".into());
+        }
+        let shared = self.shared.clone();
+        Ok(SubscriptionWork::new(move |emitter| {
+            let (lock, changed) = &*shared;
+            let mut was_playing = false;
+            loop {
+                if emitter.close_reason().is_some() {
+                    break;
+                }
+                let (playing, snapshot) = {
+                    let Ok(state) = lock.lock() else {
+                        break;
+                    };
+                    if state.closed {
+                        break;
+                    }
+                    let (playing, snapshot) = state.snapshot();
+                    if !playing && !was_playing {
+                        let _ = changed.wait_timeout(state, Duration::from_millis(250));
+                        continue;
+                    }
+                    (playing, snapshot)
+                };
+                if emitter.emit_blocking(snapshot).is_err() {
+                    break;
+                }
+                was_playing = playing;
+                if playing {
+                    let Ok(state) = lock.lock() else {
+                        break;
+                    };
+                    if state.closed || emitter.close_reason().is_some() {
+                        break;
+                    }
+                    let _ = changed.wait_timeout(state, Duration::from_millis(250));
+                }
+            }
+        }))
     }
 }
 
