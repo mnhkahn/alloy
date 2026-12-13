@@ -1,4 +1,5 @@
 //! Git runs off the UI thread. Arguments never pass through a shell.
+use crate::pre_commit::enriched_path;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 use std::{
@@ -52,6 +53,8 @@ fn run_index(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
+        // GUI launches inherit a bare PATH; hooks such as the git-lfs pre-push need the tool directories.
+        .env("PATH", enriched_path())
         .envs(index.map(|path| ("GIT_INDEX_FILE", path)))
         .stdin(Stdio::from(stdin))
         .stdout(stdout.try_clone().map_err(err)?)

@@ -368,6 +368,39 @@ fn clone_fetch_pull_push_against_local_remote() {
 }
 
 #[test]
+fn hooks_run_with_an_enriched_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, r) = fixture();
+    let remote = TempDir::new().unwrap();
+    git(remote.path(), &["init", "--bare", "-b", "main"]);
+    git(
+        &r.root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(&r.root, &["config", "--unset", "core.hooksPath"]);
+    // Mirrors the git-lfs pre-push hook, which exits 2 when its tool is not on PATH.
+    // /opt/homebrew/bin is always added by enriched_path and absent from this test's own PATH.
+    let hook = r.root.join(".git/hooks/pre-push");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ncase \":$PATH:\" in *\":/opt/homebrew/bin:\"*) ;; *) exit 2;; esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    r.network("push").unwrap();
+    let pushed = run(
+        remote.path(),
+        &["rev-parse", "--verify", "refs/heads/main"],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(pushed).unwrap().trim(),
+        r.head_sha().unwrap()
+    );
+}
+
+#[test]
 fn staged_and_unstaged_edits_remain_separate() {
     let (_dir, r) = fixture();
     fs::write(r.root.join("file.txt"), "staged\n").unwrap();
