@@ -116,6 +116,7 @@ pub struct Snapshot {
     pub upstream: String,
     pub ahead: usize,
     pub behind: usize,
+    pub committed_at: Option<i64>,
     pub files: Vec<FileEntry>,
     pub merging: bool,
 }
@@ -339,6 +340,10 @@ impl Repository {
             .cmd(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
             .unwrap_or_default();
         let mut counts = counts.split_whitespace();
+        let committed_at = self
+            .cmd(&["show", "-s", "--format=%ct", "HEAD"])
+            .ok()
+            .and_then(|value| value.trim().parse().ok());
         let merging = self.cmd(&["rev-parse", "--verify", "MERGE_HEAD"]).is_ok();
         Ok(Snapshot {
             root: self.root.to_string_lossy().into(),
@@ -346,6 +351,7 @@ impl Repository {
             upstream: upstream.trim().into(),
             ahead: counts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             behind: counts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            committed_at,
             files,
             merging,
         })

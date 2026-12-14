@@ -78,6 +78,7 @@ pub struct Overview {
     pub deleted: usize,
     pub ahead: usize,
     pub behind: usize,
+    pub committed_at: Option<i64>,
     pub error: String,
 }
 impl Overview {
@@ -115,6 +116,7 @@ impl Overview {
                 .count(),
             ahead: s.ahead,
             behind: s.behind,
+            committed_at: s.committed_at,
             error: String::new(),
         }
     }
@@ -228,7 +230,8 @@ impl Projects {
         Ok(())
     }
     pub fn overview(&self) -> Vec<Overview> {
-        self.roots
+        let mut projects: Vec<_> = self
+            .roots
             .iter()
             .map(
                 |root| match Repository::open(root).and_then(|r| r.snapshot()) {
@@ -243,7 +246,13 @@ impl Projects {
                     }
                 },
             )
-            .collect()
+            .collect();
+        projects.sort_by(|a, b| {
+            (!a.error.is_empty())
+                .cmp(&(!b.error.is_empty()))
+                .then_with(|| b.committed_at.cmp(&a.committed_at))
+        });
+        projects
     }
 }
 /// Build large file-list data in Rust: repeated Rhai array pushes recursively
@@ -424,6 +433,70 @@ mod tests {
         fs::remove_file(unopened.join("new.txt")).unwrap();
         assert_eq!(projects.overview()[1].files, 0);
     }
+    #[test]
+    fn summaries_sort_by_commit_time_with_stable_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = ["tie-first", "older", "unborn", "newest", "tie-second"]
+            .map(|name| dir.path().join(name));
+        for root in &roots {
+            fs::create_dir(root).unwrap();
+            crate::git::run(root, &["init", "-b", "main"], None).unwrap();
+        }
+        for (root, timestamp) in [
+            (&roots[0], "2000000000 +0000"),
+            (&roots[1], "1000000000 +0000"),
+            (&roots[3], "3000000000 +0000"),
+            (&roots[4], "2000000000 +0000"),
+        ] {
+            fs::write(root.join("tracked.txt"), "content").unwrap();
+            crate::git::run(root, &["add", "tracked.txt"], None).unwrap();
+            let status = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Alloy",
+                    "-c",
+                    "user.email=alloy@example.com",
+                ])
+                .arg("commit")
+                .args(["-m", "initial"])
+                .current_dir(root)
+                .env("GIT_AUTHOR_DATE", timestamp)
+                .env("GIT_COMMITTER_DATE", timestamp)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let missing = dir.path().join("missing");
+        let projects = Projects {
+            roots: vec![
+                roots[0].to_string_lossy().into(),
+                roots[1].to_string_lossy().into(),
+                roots[2].to_string_lossy().into(),
+                missing.to_string_lossy().into(),
+                roots[3].to_string_lossy().into(),
+                roots[4].to_string_lossy().into(),
+            ],
+            ..Default::default()
+        };
+        let ordered: Vec<_> = projects
+            .overview()
+            .into_iter()
+            .map(|project| project.name)
+            .collect();
+        assert_eq!(
+            ordered,
+            [
+                "newest",
+                "tie-first",
+                "tie-second",
+                "older",
+                "unborn",
+                "missing"
+            ]
+        );
+        assert_eq!(projects.roots[0], roots[0].to_string_lossy());
+    }
+
     #[test]
     fn persistence_deduplicates_and_keeps_missing_repositories() {
         let dir = tempfile::tempdir().unwrap();
