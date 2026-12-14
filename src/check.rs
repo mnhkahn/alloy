@@ -475,6 +475,25 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
     let tree = life.render(&mut engine).map_err(error)?;
     assert!(find_node(tree, "theme-settings").is_some());
     assert!(find_node(tree, "theme-sepia").is_some());
+    let preview = engine.callback(&compiled, "preview_theme").map_err(error)?;
+    for (hovered, expected) in [(true, "sepia"), (false, "")] {
+        let _ = life
+            .invoke_callback_transactional(
+                &engine,
+                &preview,
+                UiValue::Map(BTreeMap::from([
+                    ("hovered".into(), UiValue::Bool(hovered)),
+                    ("value".into(), UiValue::String("sepia".into())),
+                ])),
+            )
+            .map_err(error)?;
+        assert_eq!(
+            get("preview_theme_id"),
+            UiValue::String(expected.into()),
+            "hover previews must be temporary"
+        );
+        assert_eq!(get("theme_id"), UiValue::String("dark".into()));
+    }
     let switch_sepia = runtime
         .borrow()
         .actions

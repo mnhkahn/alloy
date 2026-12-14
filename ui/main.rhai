@@ -26,7 +26,7 @@ fn state_schema() { #{ fields: #{
     project_rows: #{schema:#{type:"ui_value"}, "default":#{type:"array",value:[]}},
     projects_open: bool_field(false), projects_loading: bool_field(false), add_project: bool_field(false), add_project_path: string_field(""),
     acp_page_open: bool_field(false), acp_select_open: bool_field(false),
-    theme_id: string_field("dark"),
+    theme_id: string_field("dark"), preview_theme_id: string_field(""),
     themes: #{ schema: #{ type: "ui_value" }, "default": #{ type: "array", value: [] } },
     acp_agents: #{ schema: #{ type: "ui_value" }, "default": #{ type: "null" } },
     direct_models: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
@@ -524,16 +524,27 @@ fn acp_page_open(ctx, payload) {
         ctx.set_state("projects_loading",true); ctx.start_task("alloy.git","execute",#{op:"projects"},Fn("projects_loaded"),Fn("projects_failed"));
     }
 }
-fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");ctx.set_state("acp_page_open",false);sync_update_guard(ctx);}
+fn acp_page_close(ctx, payload) {ctx.set_state("model_api_key","");apply_theme(ctx,ctx.get_state("theme_id"));ctx.set_state("acp_page_open",false);sync_update_guard(ctx);}
 fn theme_list(ctx) {let themes=ctx.get_state("themes"); if themes==() {[]} else {themes}}
-fn apply_theme(ctx, id) {
-    let themes=theme_list(ctx);
-    for t in themes {
+fn paint_theme(ctx, id) {
+    for t in theme_list(ctx) {
         if t.id==id {
             if t.system {ctx.set_theme_system(t.family);} else {ctx.set_theme(t.family,t.variant);}
-            ctx.set_state("theme_id",t.id);
             return;
         }
+    }
+}
+fn apply_theme(ctx, id) {
+    paint_theme(ctx,id);
+    ctx.set_state("preview_theme_id","");
+    for t in theme_list(ctx) {if t.id==id {ctx.set_state("theme_id",t.id);return;}}
+}
+fn preview_theme(ctx, payload) {
+    if payload.hovered {
+        paint_theme(ctx,payload.value);
+        ctx.set_state("preview_theme_id",payload.value);
+    } else {
+        apply_theme(ctx,ctx.get_state("theme_id"));
     }
 }
 fn select_theme(ctx, id) {
@@ -1532,6 +1543,7 @@ fn theme_chip(ctx, t) {
         .accessibility_label(`切换主题：${t.label}`)
         .tab_index(0)
         .on_click_value(Fn("select_theme"),t.id)
+        .on_hover_value(Fn("preview_theme"),t.id)
         .on_key_value("enter",Fn("select_theme"),t.id)
         .on_key_value("space",Fn("select_theme"),t.id)
         .with_style(style().padding_x(px(10)).padding_y(px(6)).gap(px(7)).items_center().radius(px(4)).border(px(1)).border_color(if active {theme_color("accent")} else {theme_color("border")}).background(if active {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover"))))
@@ -1558,7 +1570,7 @@ fn theme_settings_section(ctx) {
     }
     let nodes=[
         text("外观主题").with_style(style().font_size(px(16)).font_weight(700)),
-        small("选择界面皮肤，也可随时在顶部菜单栏「视图 → 主题」切换。")
+        small("鼠标悬停即可预览，移出后还原；点击或按回车才会保存。也可在「视图 → 主题」切换。")
     ];
     if system_items.len()>0 {
         for r in theme_chip_rows(ctx,system_items) {nodes.push(r);}

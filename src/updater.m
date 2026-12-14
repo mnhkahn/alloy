@@ -28,6 +28,9 @@ int alloy_updater_can_check(void);
 - (void)checkForUpdates:(id)sender {
     alloy_updater_check();
 }
+- (void)showAbout:(id)sender {
+    [NSApp orderFrontStandardAboutPanel:sender];
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     return !blocked && alloy_updater_can_check();
 }
@@ -49,12 +52,33 @@ static void install_update_menu(void) {
         root.submenu = application;
         [main insertItem:root atIndex:0];
     }
+    NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"关于 Alloy" action:@selector(showAbout:) keyEquivalent:@""];
+    about.target = target;
+    [application insertItem:about atIndex:0];
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"检查更新…" action:@selector(checkForUpdates:) keyEquivalent:@""];
     item.target = target;
     // Keep the updater in the application menu even in development builds,
     // where validation disables it because Sparkle is unavailable.
-    [application insertItem:item atIndex:0];
-    [application insertItem:[NSMenuItem separatorItem] atIndex:1];
+    [application insertItem:item atIndex:1];
+    [application insertItem:[NSMenuItem separatorItem] atIndex:2];
+
+    NSInteger quit = application.numberOfItems - 1;
+    [application insertItem:[NSMenuItem separatorItem] atIndex:quit++];
+    [application insertItemWithTitle:@"隐藏 Alloy" action:@selector(hide:) keyEquivalent:@"h" atIndex:quit++];
+    NSMenuItem *hideOthers = [[NSMenuItem alloc] initWithTitle:@"隐藏其他" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+    hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [application insertItem:hideOthers atIndex:quit++];
+    [application insertItemWithTitle:@"全部显示" action:@selector(unhideAllApplications:) keyEquivalent:@"" atIndex:quit++];
+
+    for (NSMenuItem *root in main.itemArray) {
+        if (![root.submenu.title isEqualToString:@"窗口"]) continue;
+        NSMenu *window = root.submenu;
+        [window addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+        [window addItemWithTitle:@"缩放" action:@selector(performZoom:) keyEquivalent:@""];
+        [window addItem:[NSMenuItem separatorItem]];
+        [window addItemWithTitle:@"全部置于前台" action:@selector(arrangeInFront:) keyEquivalent:@""];
+        break;
+    }
 }
 
 @interface AlloyUpdaterDelegate : NSObject

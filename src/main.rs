@@ -101,46 +101,88 @@ fn prepare(
     view.prepare()
 }
 fn app_menus() -> Vec<gpui_rhai::gpui::Menu> {
+    use gpui_rhai::gpui::{Menu, MenuItem, OsAction, SystemMenuType};
+
+    fn action(name: &str, id: &str) -> MenuItem {
+        MenuItem::action(name, DispatchScriptAction { id: id.into() })
+    }
+    fn os_action(name: &str, id: &str, os_action: OsAction) -> MenuItem {
+        MenuItem::os_action(name, DispatchScriptAction { id: id.into() }, os_action)
+    }
+    fn menu(name: &str, items: Vec<MenuItem>) -> Menu {
+        Menu {
+            name: name.into(),
+            disabled: false,
+            items,
+        }
+    }
+
     let theme_items = alloy::themes::MENU_ITEMS
         .iter()
-        .map(|item| {
-            gpui_rhai::gpui::MenuItem::action(
-                item.label,
-                DispatchScriptAction {
-                    id: item.action.into(),
-                },
-            )
-        })
+        .map(|item| action(item.label, item.action))
         .collect();
     vec![
-        gpui_rhai::gpui::Menu {
-            name: "Alloy".into(),
-            disabled: false,
-            items: vec![
-                gpui_rhai::gpui::MenuItem::action(
-                    "Settings…",
-                    DispatchScriptAction {
-                        id: "alloy.settings".into(),
-                    },
-                ),
-                gpui_rhai::gpui::MenuItem::separator(),
-                gpui_rhai::gpui::MenuItem::action(
-                    "Quit Alloy",
-                    DispatchScriptAction {
-                        id: "alloy.quit".into(),
-                    },
-                ),
+        menu(
+            "Alloy",
+            vec![
+                action("设置…", "alloy.settings"),
+                MenuItem::separator(),
+                MenuItem::os_submenu("服务", SystemMenuType::Services),
+                MenuItem::separator(),
+                action("退出 Alloy", "alloy.quit"),
             ],
-        },
-        gpui_rhai::gpui::Menu {
-            name: "视图".into(),
-            disabled: false,
-            items: vec![gpui_rhai::gpui::MenuItem::submenu(gpui_rhai::gpui::Menu {
-                name: "主题".into(),
-                disabled: false,
-                items: theme_items,
-            })],
-        },
+        ),
+        menu(
+            "文件",
+            vec![
+                action("打开仓库…", "alloy.open"),
+                MenuItem::separator(),
+                action("保存当前草稿", "alloy.save"),
+                action("关闭当前标签页", "alloy.close_tab"),
+            ],
+        ),
+        menu(
+            "编辑",
+            vec![
+                os_action("撤销", "alloy.undo", OsAction::Undo),
+                os_action("重做", "alloy.redo", OsAction::Redo),
+                MenuItem::separator(),
+                os_action("剪切", "alloy.cut", OsAction::Cut),
+                os_action("拷贝", "alloy.copy", OsAction::Copy),
+                os_action("粘贴", "alloy.paste", OsAction::Paste),
+                os_action("全选", "alloy.select_all", OsAction::SelectAll),
+            ],
+        ),
+        menu(
+            "视图",
+            vec![
+                MenuItem::submenu(menu("主题", theme_items)),
+                MenuItem::separator(),
+                action("显示／隐藏侧边栏", "alloy.sidebar"),
+                action("显示当前差异", "alloy.diff"),
+                action("差异设置", "alloy.diff_settings"),
+                MenuItem::separator(),
+                action("查找操作与快捷键", "alloy.actions"),
+            ],
+        ),
+        menu(
+            "仓库",
+            vec![
+                action("刷新仓库", "alloy.refresh"),
+                action("获取远程更新", "alloy.fetch"),
+                action("拉取…", "alloy.pull_prompt"),
+                action("推送…", "alloy.push_prompt"),
+                MenuItem::separator(),
+                action("提交暂存的更改", "alloy.commit"),
+                action("AI 提交", "alloy.ai_commit"),
+                action("AI 提交并推送", "alloy.ai_commit_push"),
+                action("AI 提交、推送并打标签", "alloy.ai_commit_tag"),
+                MenuItem::separator(),
+                action("创建版本标签…", "alloy.tag"),
+            ],
+        ),
+        menu("窗口", vec![]),
+        menu("帮助", vec![action("键盘快捷键", "alloy.actions")]),
     ]
 }
 
