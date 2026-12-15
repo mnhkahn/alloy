@@ -971,6 +971,9 @@ impl Repository {
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect())
     }
+    pub fn staged_file(&self, path: &str) -> Result<Vec<u8>> {
+        self.blob(&format!(":{path}"))
+    }
     pub fn stage_all(&self) -> Result<()> {
         self.cmd(&["add", "."])?;
         Ok(())

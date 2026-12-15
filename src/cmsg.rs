@@ -49,11 +49,7 @@ pub fn prepare_confirmed(
             "Nothing staged to commit. Check files or change blocks to stage them first.".into(),
         );
     }
-    let blocked: Vec<&str> = files
-        .iter()
-        .filter(|f| sensitive(f))
-        .map(String::as_str)
-        .collect();
+    let blocked = sensitive_files(repo, &files)?;
     if !blocked.is_empty() && confirmed_tree != Some(staged_tree(repo)?.as_str()) {
         return Err(format!(
             "Refusing to auto-commit sensitive files: {}. Unstage them first.",
@@ -69,16 +65,49 @@ pub fn prepare_confirmed(
 
 /// Return the files requiring review and a token for this exact staged content.
 pub fn sensitive_review(repo: &Repository) -> Result<Option<(Vec<String>, String)>, String> {
-    let files: Vec<String> = repo
-        .staged_names()?
-        .into_iter()
-        .filter(|p| sensitive(p))
-        .collect();
+    let files = sensitive_files(repo, &repo.staged_names()?)?;
     if files.is_empty() {
         Ok(None)
     } else {
         Ok(Some((files, staged_tree(repo)?)))
     }
+}
+
+fn sensitive_files(repo: &Repository, files: &[String]) -> Result<Vec<String>, String> {
+    let mut blocked = vec![];
+    for path in files {
+        let is_sensitive = if is_env_file(path) {
+            repo.staged_file(path)
+                .map_or(true, |content| env_has_values(&content))
+        } else {
+            sensitive(path)
+        };
+        if is_sensitive {
+            blocked.push(path.clone());
+        }
+    }
+    Ok(blocked)
+}
+
+fn is_env_file(path: &str) -> bool {
+    path.to_lowercase().contains(".env")
+}
+
+fn env_has_values(content: &[u8]) -> bool {
+    let Ok(content) = std::str::from_utf8(content) else {
+        return true;
+    };
+    content.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return false;
+        }
+        let Some((_, value)) = line.split_once('=') else {
+            return true;
+        };
+        let value = value.trim();
+        !value.is_empty() && value != "\"\"" && value != "''" && !value.starts_with('#')
+    })
 }
 
 fn staged_tree(repo: &Repository) -> Result<String, String> {
@@ -87,7 +116,7 @@ fn staged_tree(repo: &Repository) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Filename rules only; file contents are never scanned.
+/// Filename rules for non-environment files.
 pub fn sensitive(path: &str) -> bool {
     let p = path.to_lowercase();
     p.contains(".env")
@@ -300,6 +329,50 @@ mod tests {
         for path in ["src/main.rs", "docs/environment.md", "logger.rs"] {
             assert!(!sensitive(path), "{path} should pass");
         }
+    }
+
+    #[test]
+    fn env_files_with_values_are_sensitive() {
+        for content in [
+            "API_KEY=secret\n",
+            "API_KEY=secret\nEMPTY=\n",
+            "API_KEY=${API_KEY}\n",
+            "export API_KEY=secret\n",
+            "not an assignment\n",
+        ] {
+            assert!(env_has_values(content.as_bytes()), "{content:?}");
+        }
+        for content in [
+            "",
+            "# Empty environment template\n",
+            "API_KEY=\nEMPTY=   \n",
+            "export API_KEY=\n",
+            "API_KEY=\"\"\nOTHER=''\n",
+            "API_KEY= # Fill this in\n",
+        ] {
+            assert!(!env_has_values(content.as_bytes()), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn env_review_checks_staged_content() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::git::run(dir.path(), &["init", "-q"], None).unwrap();
+        let repo = Repository {
+            root: dir.path().to_path_buf(),
+        };
+        let path = dir.path().join(".env.example");
+        std::fs::write(&path, "API_KEY=\n").unwrap();
+        std::fs::create_dir(dir.path().join("app")).unwrap();
+        std::fs::write(dir.path().join("app/.env.local"), "API_KEY=\n").unwrap();
+        crate::git::run(dir.path(), &["add", ".env.example", "app/.env.local"], None).unwrap();
+        assert!(sensitive_review(&repo).unwrap().is_none());
+
+        std::fs::write(&path, "API_KEY=secret\n").unwrap();
+        assert!(sensitive_review(&repo).unwrap().is_none());
+        crate::git::run(dir.path(), &["add", ".env.example"], None).unwrap();
+        let (files, _) = sensitive_review(&repo).unwrap().unwrap();
+        assert_eq!(files, [".env.example"]);
     }
 
     #[test]
