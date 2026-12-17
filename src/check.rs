@@ -473,24 +473,24 @@ pub fn check(fixture: Option<serde_json::Value>) -> Result<(), String> {
         .map_err(error)?;
     assert_eq!(get("acp_page_open"), UiValue::Bool(true));
     let tree = life.render(&mut engine).map_err(error)?;
-    assert!(find_node(tree, "theme-settings").is_some());
-    assert!(find_node(tree, "theme-sepia").is_some());
-    let preview = engine.callback(&compiled, "preview_theme").map_err(error)?;
-    for (hovered, expected) in [(true, "sepia"), (false, "")] {
+    assert!(find_node(tree, "theme-settings").is_none());
+    assert!(find_node(tree, "theme-sepia").is_none());
+    for (action, expected) in [
+        ("alloy.theme_sepia_preview", "sepia"),
+        ("alloy.theme_restore", ""),
+    ] {
+        let preview = runtime
+            .borrow()
+            .actions
+            .dispatch(&gpui_rhai::ActionId::parse(action).unwrap(), UiValue::Null)
+            .map_err(error)?;
         let _ = life
-            .invoke_callback_transactional(
-                &engine,
-                &preview,
-                UiValue::Map(BTreeMap::from([
-                    ("hovered".into(), UiValue::Bool(hovered)),
-                    ("value".into(), UiValue::String("sepia".into())),
-                ])),
-            )
+            .invoke_callback_transactional(&engine, &preview.callback, preview.payload)
             .map_err(error)?;
         assert_eq!(
             get("preview_theme_id"),
             UiValue::String(expected.into()),
-            "hover previews must be temporary"
+            "menu hover previews must be temporary"
         );
         assert_eq!(get("theme_id"), UiValue::String("dark".into()));
     }

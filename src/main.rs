@@ -2,6 +2,7 @@ mod app_icon;
 mod audio_player;
 mod bridge;
 mod check;
+mod menu_preview;
 mod shortcuts;
 mod updater;
 use gpui_rhai::{
@@ -248,12 +249,15 @@ fn main() {
                 .window_size(1440.0, 900.0)
                 .window_options(move |mut options, cx| {
                     app_icon::install();
-                    if let Some(queue) = menu_actions {
+                    if let Some(queue) = menu_actions.clone() {
                         cx.on_action(move |action: &DispatchScriptAction, _| {
                             queue.push(action.id.clone());
                         });
                     }
                     cx.set_menus(app_menus());
+                    if let Some(queue) = menu_actions.as_ref() {
+                        menu_preview::install(queue);
+                    }
                     updater::start();
                     if let Some(titlebar) = options.titlebar.as_mut() {
                         titlebar.title = Some("Alloy".into());

@@ -412,7 +412,11 @@ fn init(ctx) {
     let shortcuts = ctx.call_capability("alloy.boot","shortcuts",()); ctx.set_state("shortcuts",shortcuts);
     let registered = []; for shortcut in shortcuts { if !registered.contains(shortcut.action) {ctx.register_action(shortcut.action,Fn(shortcut.handler)); registered.push(shortcut.action);} }
     let themes = ctx.call_capability("alloy.theme","catalog",()); ctx.set_state("themes",themes);
-    for t in themes { ctx.register_action(t.action,Fn("select_theme_action").curry(t.id)); }
+    for t in themes {
+        ctx.register_action(t.action,Fn("select_theme_action").curry(t.id));
+        ctx.register_action(`${t.action}_preview`,Fn("preview_theme_action").curry(t.id));
+    }
+    ctx.register_action("alloy.theme_restore",Fn("restore_theme_action"));
     apply_theme(ctx,ctx.call_capability("alloy.theme","get",()));
     ctx.start_task("alloy.menu","next",(),Fn("menu_action_received"),Fn("menu_action_failed"));
     ctx.set_close_handler(Fn("closing"));
@@ -556,6 +560,8 @@ fn select_theme(ctx, id) {
     }
 }
 fn select_theme_action(id, ctx, payload) {select_theme(ctx,id);}
+fn preview_theme_action(id, ctx, payload) {preview_theme(ctx,#{hovered:true,value:id});}
+fn restore_theme_action(ctx, payload) {preview_theme(ctx,#{hovered:false,value:""});}
 fn menu_action_received(ctx, id) {
     if id != () && id != "" {
         try { ctx.dispatch_action(id, ()); } catch (ignored) {}
@@ -1484,7 +1490,6 @@ fn acp_config_page(ctx) {
     column([
         watch_timer::WatchTimer(#{key:"watch-timer",root:active_root,on_watch:Fn("watch_event"),on_awake:Fn("awake_update"),on_audio:Fn("audio_pushed"),on_summaries:Fn("project_summaries_loaded")}),
         row([button(ctx,"← Back",Fn("acp_page_close"),(),true),text("Settings").with_style(style().font_size(px(18)).font_weight(700))]).with_style(style().gap(px(12)).items_center()),
-        theme_settings_section(ctx),
         text("AI configuration").with_style(style().font_size(px(16)).font_weight(700)),
         small("选择 ACP 代理或直连模型，用于生成并提交 Commit message。"),
         if agents.len()==0 && ctx.get_state("projects_loading") {small("Loading saved ACP agents…")} else {small("已注册的 ACP 代理和直连模型")},
@@ -1528,58 +1533,6 @@ fn pre_commit_settings_section(ctx) {
         ]).with_style(style().gap(px(8))));
     }
     column(nodes).with_key("pre-commit-settings").with_style(style().padding_top(px(12)).gap(px(10)).border_top(px(1)).border_color(theme_color("border")))
-}
-fn theme_chip(ctx, t) {
-    let active=ctx.get_state("theme_id")==t.id;
-    let swatch=row([
-        row([]).with_style(style().width(px(6)).height(px(6)).radius(px(3)).background(rgba(t.accent_rgba)))
-    ]).with_style(style().width(px(16)).height(px(16)).flex_shrink(false).items_center().justify_center().radius(px(3)).border(px(1)).border_color(rgba(t.accent_rgba)).background(rgba(t.bg_rgba)));
-    row([
-        swatch,
-        text(if active {`✓ ${t.label}`} else {t.label}).with_style(style().font_size(px(12)).font_weight(if active {600} else {400}).whitespace_nowrap())
-    ])
-        .with_key(`theme-${t.id}`)
-        .accessibility_role("button")
-        .accessibility_label(`切换主题：${t.label}`)
-        .tab_index(0)
-        .on_click_value(Fn("select_theme"),t.id)
-        .on_hover_value(Fn("preview_theme"),t.id)
-        .on_key_value("enter",Fn("select_theme"),t.id)
-        .on_key_value("space",Fn("select_theme"),t.id)
-        .with_style(style().padding_x(px(10)).padding_y(px(6)).gap(px(7)).items_center().radius(px(4)).border(px(1)).border_color(if active {theme_color("accent")} else {theme_color("border")}).background(if active {theme_color("selection")} else {theme_color("surface_raised")}).hover(style().background(theme_color("surface_hover"))))
-}
-fn theme_chip_rows(ctx, items) {
-    let rows=[]; let current=[];
-    for t in items {
-        current.push(theme_chip(ctx,t));
-        if current.len()==6 {
-            rows.push(row(current).with_style(style().gap(px(8)).items_center()));
-            current=[];
-        }
-    }
-    if current.len()>0 {rows.push(row(current).with_style(style().gap(px(8)).items_center()));}
-    rows
-}
-fn theme_settings_section(ctx) {
-    let themes=theme_list(ctx);
-    let system_items=[]; let light_items=[]; let dark_items=[];
-    for t in themes {
-        if t.system {system_items.push(t);}
-        else if t.dark {dark_items.push(t);}
-        else {light_items.push(t);}
-    }
-    let nodes=[
-        text("外观主题").with_style(style().font_size(px(16)).font_weight(700)),
-        small("鼠标悬停即可预览，移出后还原；点击或按回车才会保存。也可在「视图 → 主题」切换。")
-    ];
-    if system_items.len()>0 {
-        for r in theme_chip_rows(ctx,system_items) {nodes.push(r);}
-    }
-    nodes.push(small("浅色"));
-    for r in theme_chip_rows(ctx,light_items) {nodes.push(r);}
-    nodes.push(small("深色"));
-    for r in theme_chip_rows(ctx,dark_items) {nodes.push(r);}
-    column(nodes).with_key("theme-settings").with_style(style().padding_bottom(px(12)).gap(px(8)).border_bottom(px(1)).border_color(theme_color("border")))
 }
 fn history_request(ctx,op,extra) {
     audio_stop(ctx);
