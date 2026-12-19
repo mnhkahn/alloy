@@ -7,12 +7,18 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 const TIMEOUT_SECS: u64 = 120;
 const MAX_OUTPUT_CHARS: usize = 2000;
+pub const CANCELLED_MESSAGE: &str = "已取消提交";
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
 fn default_true() -> bool {
     true
@@ -119,14 +125,33 @@ struct CommandOutput {
 }
 
 pub fn run_for_repo(repo: &Repository, settings: &PreCommitSettings) -> Result<(), String> {
+    run_for_repo_with_cancel(repo, settings, None)
+}
+
+pub fn run_for_repo_cancellable(
+    repo: &Repository,
+    settings: &PreCommitSettings,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    run_for_repo_with_cancel(repo, settings, Some(cancel))
+}
+
+fn run_for_repo_with_cancel(
+    repo: &Repository,
+    settings: &PreCommitSettings,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if is_cancelled(cancel) {
+        return Err(CANCELLED_MESSAGE.into());
+    }
     if !settings.enabled {
         return Ok(());
     }
     if let Some(command) = settings.custom_command_for(&repo.root) {
-        return run_custom_command(&repo.root, command);
+        return run_custom_command(&repo.root, command, cancel);
     }
     let staged = repo.staged_names()?;
-    run_for_paths(&repo.root, &staged, settings)
+    run_for_paths_with_cancel(&repo.root, &staged, settings, cancel)
 }
 
 pub fn run_for_paths(
@@ -134,11 +159,23 @@ pub fn run_for_paths(
     paths: &[String],
     settings: &PreCommitSettings,
 ) -> Result<(), String> {
+    run_for_paths_with_cancel(repo_root, paths, settings, None)
+}
+
+fn run_for_paths_with_cancel(
+    repo_root: &Path,
+    paths: &[String],
+    settings: &PreCommitSettings,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if is_cancelled(cancel) {
+        return Err(CANCELLED_MESSAGE.into());
+    }
     if !settings.enabled {
         return Ok(());
     }
     if let Some(command) = settings.custom_command_for(repo_root) {
-        return run_custom_command(repo_root, command);
+        return run_custom_command(repo_root, command, cancel);
     }
 
     let existing: Vec<&str> = paths
@@ -151,19 +188,29 @@ pub fn run_for_paths(
     }
 
     if settings.rust {
-        run_rust_checks(repo_root, &existing)?;
+        run_rust_checks(repo_root, &existing, cancel)?;
     }
     if settings.go {
-        run_go_checks(repo_root, &existing)?;
+        run_go_checks(repo_root, &existing, cancel)?;
     }
     if settings.js {
-        run_js_checks(repo_root, &existing)?;
+        run_js_checks(repo_root, &existing, cancel)?;
     }
     Ok(())
 }
 
-fn run_custom_command(repo_root: &Path, command: &str) -> Result<(), String> {
-    let output = run_process(repo_root, Path::new("/bin/sh"), &["-c", command], "sh")?;
+fn run_custom_command(
+    repo_root: &Path,
+    command: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let output = run_process(
+        repo_root,
+        Path::new("/bin/sh"),
+        &["-c", command],
+        "sh",
+        cancel,
+    )?;
     if !output.success {
         return Err(format_failure(
             &format!("自定义命令: {command}"),
@@ -173,16 +220,23 @@ fn run_custom_command(repo_root: &Path, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run_rust_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
+fn run_rust_checks(
+    repo_root: &Path,
+    existing: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
     let manifests = discover_rust_manifests(repo_root, existing);
     for manifest in manifests {
+        if is_cancelled(cancel) {
+            return Err(CANCELLED_MESSAGE.into());
+        }
         let rel = manifest
             .strip_prefix(repo_root)
             .unwrap_or(&manifest)
             .to_string_lossy()
             .into_owned();
         let args = ["fmt", "--manifest-path", rel.as_str(), "--", "--check"];
-        let output = run_process(repo_root, Path::new("cargo"), &args, "cargo")?;
+        let output = run_process(repo_root, Path::new("cargo"), &args, "cargo", cancel)?;
         if !output.success {
             return Err(format_failure(
                 &format!("Rust: cargo fmt --manifest-path {rel} -- --check"),
@@ -193,7 +247,14 @@ fn run_rust_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_go_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
+fn run_go_checks(
+    repo_root: &Path,
+    existing: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if is_cancelled(cancel) {
+        return Err(CANCELLED_MESSAGE.into());
+    }
     let go_files: BTreeSet<&str> = existing
         .iter()
         .copied()
@@ -204,7 +265,7 @@ fn run_go_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
     }
     let mut args = vec!["-l"];
     args.extend(go_files.iter().copied());
-    let output = run_process(repo_root, Path::new("gofmt"), &args, "gofmt")?;
+    let output = run_process(repo_root, Path::new("gofmt"), &args, "gofmt", cancel)?;
     if !output.success {
         return Err(format_failure("Go: gofmt -l", &combined_output(&output)));
     }
@@ -225,9 +286,16 @@ fn run_go_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_js_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
+fn run_js_checks(
+    repo_root: &Path,
+    existing: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
     let groups = group_js_files_by_package(repo_root, existing);
     for (pkg_root, files) in groups {
+        if is_cancelled(cancel) {
+            return Err(CANCELLED_MESSAGE.into());
+        }
         let Some((tool, binary)) = detect_local_js_tool(&pkg_root, repo_root) else {
             continue;
         };
@@ -238,7 +306,7 @@ fn run_js_checks(repo_root: &Path, existing: &[&str]) -> Result<(), String> {
         };
         args.extend(files.iter().cloned());
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = run_process(&pkg_root, &binary, &arg_refs, tool.binary_name())?;
+        let output = run_process(&pkg_root, &binary, &arg_refs, tool.binary_name(), cancel)?;
         if !output.success {
             let label = match tool {
                 JsTool::Biome => format!("JS/TS ({}): biome check", tool.display_name()),
@@ -388,7 +456,11 @@ fn run_process(
     program: &Path,
     args: &[&str],
     display_name: &str,
+    cancel: Option<&AtomicBool>,
 ) -> Result<CommandOutput, String> {
+    if is_cancelled(cancel) {
+        return Err(CANCELLED_MESSAGE.into());
+    }
     let mut stdout_file = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut stderr_file = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut child = Command::new(program)
@@ -413,6 +485,11 @@ fn run_process(
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
+        }
+        if is_cancelled(cancel) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CANCELLED_MESSAGE.into());
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -667,5 +744,30 @@ mod tests {
         )
         .unwrap();
         assert!(run_for_paths(root, &["main.go".into()], &settings).is_ok());
+    }
+
+    #[test]
+    fn cancelling_pre_commit_aborts_running_command_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut settings = PreCommitSettings::default();
+        settings.set_repo_command(&root.to_string_lossy(), "sleep 10");
+
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let trigger = cancel.clone();
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            trigger.store(true, Ordering::SeqCst);
+        });
+
+        let err = run_for_paths_with_cancel(root, &[], &settings, Some(&cancel)).unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, CANCELLED_MESSAGE);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancellation should abort sleep promptly, took {:?}",
+            started.elapsed()
+        );
     }
 }

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -11,6 +12,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(25);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
 const RETRIES: usize = 2;
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
 #[derive(Clone, Copy)]
 struct Timeouts {
@@ -91,7 +97,20 @@ impl ModelConfig {
 /// Dispatch through the provider selected beside Commit; never read Xiaoli config.
 pub fn generate_selected(cwd: &Path, system: &str, user: &str) -> Result<String, String> {
     let settings = crate::projects::Projects::read(&crate::projects::store_path()?)?;
-    generate_using(&settings, cwd, system, user)
+    generate_using(&settings, cwd, system, user, None)
+}
+
+pub fn generate_selected_cancellable(
+    cwd: &Path,
+    system: &str,
+    user: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
+    let settings = crate::projects::Projects::read(&crate::projects::store_path()?)?;
+    generate_using(&settings, cwd, system, user, Some(cancel))
 }
 
 fn generate_using(
@@ -99,11 +118,18 @@ fn generate_using(
     cwd: &Path,
     system: &str,
     user: &str,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     if settings.selected_model.is_empty() {
         crate::diagnostics::event("model.acp_start", serde_json::json!({}));
         let started = Instant::now();
-        let result = crate::acp::generate(cwd, system, user);
+        let result = match cancel {
+            Some(flag) => crate::acp::generate_cancellable(cwd, system, user, flag),
+            None => crate::acp::generate(cwd, system, user),
+        };
         crate::diagnostics::event(
             "model.acp_finish",
             serde_json::json!({
@@ -117,7 +143,7 @@ fn generate_using(
             .iter()
             .find(|m| m.name == settings.selected_model)
             .ok_or("所选直连模型已不存在，请重新选择。")?;
-        generate(config, system, user)
+        generate_with_timeouts_and_cancel(config, system, user, Timeouts::default(), cancel)
     }
 }
 
@@ -197,14 +223,25 @@ fn response_text(payload: &serde_json::Value, protocol: Protocol) -> String {
 /// timeouts, rate limits, server errors, network/stream drops, and empty bodies.
 /// Auth and quota errors fail immediately.
 pub fn generate(config: &ModelConfig, system: &str, user: &str) -> Result<String, String> {
-    generate_with_timeouts(config, system, user, Timeouts::default())
+    generate_with_timeouts_and_cancel(config, system, user, Timeouts::default(), None)
 }
 
+#[cfg(test)]
 fn generate_with_timeouts(
     config: &ModelConfig,
     system: &str,
     user: &str,
     timeouts: Timeouts,
+) -> Result<String, String> {
+    generate_with_timeouts_and_cancel(config, system, user, timeouts, None)
+}
+
+fn generate_with_timeouts_and_cancel(
+    config: &ModelConfig,
+    system: &str,
+    user: &str,
+    timeouts: Timeouts,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(timeouts.connect)
@@ -214,6 +251,9 @@ fn generate_with_timeouts(
     let body = request_body(config, system, user);
     let mut attempt = 0;
     loop {
+        if is_cancelled(cancel) {
+            return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+        }
         let started = Instant::now();
         crate::diagnostics::event(
             "model.request",
@@ -237,7 +277,7 @@ fn generate_with_timeouts(
                 request.bearer_auth(key)
             };
         }
-        match send(request, config.protocol, timeouts) {
+        match send(request, config.protocol, timeouts, cancel) {
             Ok(text) => {
                 crate::diagnostics::event(
                     "model.success",
@@ -253,14 +293,27 @@ fn generate_with_timeouts(
                     "model.failure",
                     serde_json::json!({
                         "attempt": attempt + 1, "elapsed_ms": started.elapsed().as_millis(),
-                        "retrying": retryable && attempt < RETRIES,
+                        "retrying": retryable && attempt < RETRIES && !is_cancelled(cancel),
                     }),
                 );
+                if is_cancelled(cancel) {
+                    return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+                }
                 if !retryable || attempt >= RETRIES {
                     return Err(error);
                 }
                 attempt += 1;
-                std::thread::sleep(Duration::from_secs(attempt as u64));
+                let sleep_until = Instant::now() + Duration::from_secs(attempt as u64);
+                while Instant::now() < sleep_until {
+                    if is_cancelled(cancel) {
+                        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+                    }
+                    std::thread::sleep(
+                        sleep_until
+                            .saturating_duration_since(Instant::now())
+                            .min(CANCEL_POLL),
+                    );
+                }
             }
         }
     }
@@ -270,8 +323,29 @@ fn send(
     request: reqwest::blocking::RequestBuilder,
     protocol: Protocol,
     timeouts: Timeouts,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, (bool, String)> {
-    let response = request.send().map_err(|e| {
+    let response = if cancel.is_some() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(request.send());
+        });
+        loop {
+            if is_cancelled(cancel) {
+                return Err((false, crate::pre_commit::CANCELLED_MESSAGE.into()));
+            }
+            match rx.recv_timeout(CANCEL_POLL) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err((true, "Model request interrupted.".into()));
+                }
+            }
+        }
+    } else {
+        request.send()
+    }
+    .map_err(|e| {
         let retryable = e.is_timeout() || e.is_connect() || e.status().is_none();
         crate::diagnostics::event(
             "model.network_error",
@@ -281,6 +355,9 @@ fn send(
         );
         (retryable, format!("Model request failed: {e}"))
     })?;
+    if is_cancelled(cancel) {
+        return Err((false, crate::pre_commit::CANCELLED_MESSAGE.into()));
+    }
     let status = response.status();
     let content_type = response
         .headers()
@@ -301,16 +378,37 @@ fn send(
         ));
     }
     if content_type.contains("text/event-stream") {
-        return read_sse(response, protocol, timeouts);
+        return read_sse(response, protocol, timeouts, cancel);
     }
-    read_json_response(response, protocol)
+    read_json_response(response, protocol, cancel)
 }
 
 fn read_json_response(
     response: reqwest::blocking::Response,
     protocol: Protocol,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, (bool, String)> {
-    let raw = response.text().map_err(|e| {
+    let raw = if cancel.is_some() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(response.text());
+        });
+        loop {
+            if is_cancelled(cancel) {
+                return Err((false, crate::pre_commit::CANCELLED_MESSAGE.into()));
+            }
+            match rx.recv_timeout(CANCEL_POLL) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err((true, "Model response interrupted.".into()));
+                }
+            }
+        }
+    } else {
+        response.text()
+    }
+    .map_err(|e| {
         let retryable = e.is_timeout() || e.is_body() || e.is_decode();
         crate::diagnostics::event(
             "model.body_error",
@@ -569,6 +667,7 @@ fn read_sse(
     response: reqwest::blocking::Response,
     protocol: Protocol,
     timeouts: Timeouts,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, (bool, String)> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>, (bool, String)>>();
     std::thread::spawn(move || {
@@ -640,6 +739,9 @@ fn read_sse(
     };
 
     loop {
+        if is_cancelled(cancel) {
+            return Err((false, crate::pre_commit::CANCELLED_MESSAGE.into()));
+        }
         let total_left = timeouts.total.saturating_sub(started.elapsed());
         if total_left.is_zero() {
             crate::diagnostics::event(
@@ -660,25 +762,13 @@ fn read_sse(
             ));
         }
         let wait = timeouts.read.min(idle_left).min(total_left);
-        let line = match rx.recv_timeout(wait) {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => {
-                dispatch(
-                    &mut event_name,
-                    &mut data_buf,
-                    &mut state,
-                    &mut last_progress,
-                )?;
-                break;
+        let wait_deadline = Instant::now() + wait;
+        let line = loop {
+            if is_cancelled(cancel) {
+                return Err((false, crate::pre_commit::CANCELLED_MESSAGE.into()));
             }
-            Ok(Err((is_timeout, msg))) => {
-                crate::diagnostics::event(
-                    "model.stream_error",
-                    serde_json::json!({"timeout": is_timeout, "output_bytes": state.text.len()}),
-                );
-                return Err((true, msg));
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 let kind = if started.elapsed() >= timeouts.total {
                     "total"
                 } else if last_progress.elapsed() >= timeouts.idle {
@@ -692,16 +782,39 @@ fn read_sse(
                 );
                 return Err((true, format!("Model stream timed out ({kind}).")));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                dispatch(
-                    &mut event_name,
-                    &mut data_buf,
-                    &mut state,
-                    &mut last_progress,
-                )?;
-                break;
+            match rx.recv_timeout(remaining.min(CANCEL_POLL)) {
+                Ok(Ok(Some(line))) => break line,
+                Ok(Ok(None)) => {
+                    dispatch(
+                        &mut event_name,
+                        &mut data_buf,
+                        &mut state,
+                        &mut last_progress,
+                    )?;
+                    break String::new();
+                }
+                Ok(Err((is_timeout, msg))) => {
+                    crate::diagnostics::event(
+                        "model.stream_error",
+                        serde_json::json!({"timeout": is_timeout, "output_bytes": state.text.len()}),
+                    );
+                    return Err((true, msg));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    dispatch(
+                        &mut event_name,
+                        &mut data_buf,
+                        &mut state,
+                        &mut last_progress,
+                    )?;
+                    break String::new();
+                }
             }
         };
+        if line.is_empty() {
+            break;
+        }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             dispatch(
@@ -859,7 +972,7 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            generate_using(&settings, dir.path(), "system prompt", "staged diff").unwrap(),
+            generate_using(&settings, dir.path(), "system prompt", "staged diff", None).unwrap(),
             "feat: 恢复直连模型"
         );
         let bytes = server.join().unwrap();

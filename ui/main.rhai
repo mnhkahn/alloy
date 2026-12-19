@@ -78,7 +78,8 @@ fn state_schema() { #{ fields: #{
 fn committing_map(ctx) { let m = ctx.get_state("committing_repos"); if m == () { #{} } else { m } }
 fn commit_result_map(ctx) { let m = ctx.get_state("commit_results"); if m == () { #{} } else { m } }
 fn repo_committing(ctx, root) { if root == "" { return false; } let m = committing_map(ctx); root in m && m[root] != () }
-fn active_committing(ctx) { let s = ctx.get_state("snapshot"); s != () && repo_committing(ctx, s.root) }
+fn active_commit_info(ctx) { let s = ctx.get_state("snapshot"); if s == () || s.root == "" { return (); } let m = committing_map(ctx); if s.root in m { m[s.root] } else { () } }
+fn active_committing(ctx) { active_commit_info(ctx) != () }
 fn has_committing_repos(ctx) { let m = committing_map(ctx); for k in m.keys() { if m[k] != () { return true; } } false }
 fn active_busy(ctx) { ctx.get_state("busy") || active_committing(ctx) }
 fn update_project_overview(ctx, overview) {
@@ -160,7 +161,8 @@ fn loaded(ctx, result) {
         if !ctx.get_state("log_mode") && !ctx.get_state("tree_mode") {audio_sync(ctx,result.document);}
     }
     if !ctx.get_state("ai_running") {ctx.set_state("busy", false);}
-    if "cancelled" in result && result.cancelled { status(ctx, result.message); return; }
+    let did_commit = "committed" in result && result.committed;
+    if "cancelled" in result && result.cancelled && !did_commit { status(ctx, result.message); return; }
     status(ctx, result.message);
     if !result.ok {set_error(ctx,result.message);}
     if "sensitive_review" in result {ctx.set_state("sensitive_review",result.sensitive_review);ctx.set_state("confirm","sensitive-commit");}
@@ -230,7 +232,7 @@ fn loaded(ctx, result) {
             if pending.commit_message != () && !pending.committed { ctx.set_state("commit", pending.commit_message); }
         } else if repo_committing(ctx, root) {
             let info = committing_map(ctx)[root];
-            status(ctx, `${info.label}（可切换其他项目）`);
+            status(ctx, if "cancelling" in info && info.cancelling { "正在取消提交…" } else { `${info.label}（可切换其他项目）` });
         }
     }
 }
@@ -259,9 +261,14 @@ fn request(ctx, op, extra) {
     }
     set_error(ctx,"");
     if is_commit {
-        let label = if op == "ai_commit" { "AI 提交中…" } else { "提交中…" };
+        let action = if "after_commit" in extra { extra.after_commit } else { "commit" };
+        let label = if op == "ai_commit" {
+            if action == "tag" { "AI 提交、推送并打标签中…" }
+            else if action == "push" { "AI 提交并推送中…" }
+            else { "AI 提交中…" }
+        } else { "提交中…" };
         let map = committing_map(ctx);
-        map[repo_root] = #{ op: op, label: label };
+        map[repo_root] = #{ op: op, action: action, label: label, cancelling: false };
         ctx.set_state("committing_repos", map);
         let results = commit_result_map(ctx);
         if repo_root in results { results[repo_root] = (); ctx.set_state("commit_results", results); }
@@ -308,6 +315,7 @@ fn commit_finished(repo_root, op, ctx, result) {
     let active = ctx.get_state("snapshot");
     let is_active = active != () && (repo_root == "" || active.root == repo_root);
     let did_commit = if "committed" in result { result.committed } else { result.ok };
+    let was_cancelled = "cancelled" in result && result.cancelled;
     if !is_active {
         let sessions = ctx.get_state("project_sessions"); if sessions == () { sessions = #{}; }
         let saved = if repo_root in sessions { sessions[repo_root] } else { #{commit:"",filter:"",selection:#{}} };
@@ -325,8 +333,13 @@ fn commit_finished(repo_root, op, ctx, result) {
             committed: did_commit
         };
         ctx.set_state("commit_results", results);
-        let prefix = if result.ok { "后台提交完成" } else { "后台提交失败" };
+        let prefix = if was_cancelled { "后台提交已取消" } else if result.ok { "后台提交完成" } else { "后台提交失败" };
         status(ctx, `${prefix}：${file_name(repo_root)} · ${result.message}`);
+        return;
+    }
+    if was_cancelled && !did_commit {
+        set_error(ctx, "");
+        status(ctx, result.message);
         return;
     }
     let current=ctx.get_state("doc");
@@ -453,6 +466,21 @@ fn ai_commit_action(ctx,action) {if guard(ctx) && ctx.get_state("snapshot") != (
 fn ai_commit(ctx,payload) {ai_commit_action(ctx,"commit");}
 fn ai_commit_push(ctx,payload) {ai_commit_action(ctx,"push");}
 fn ai_commit_tag(ctx,payload) {ai_commit_action(ctx,"tag");}
+fn cancel_commit(ctx,payload) {
+    let s = ctx.get_state("snapshot");
+    if s == () { return; }
+    let root = s.root;
+    let map = committing_map(ctx);
+    if !(root in map) || map[root] == () { return; }
+    let info = map[root];
+    if "cancelling" in info && info.cancelling { return; }
+    info.cancelling = true;
+    map[root] = info;
+    ctx.set_state("committing_repos", map);
+    status(ctx, "正在取消提交…");
+    ctx.start_task("alloy.git", "execute", #{ op: "cancel_commit", root: root }, Fn("cancel_commit_ack"), Fn("cancel_commit_ack"));
+}
+fn cancel_commit_ack(ctx,result) {}
 fn palette_open(ctx,mode) {ctx.set_state("palette_query","");ctx.set_state("palette",mode);}
 fn find_action(ctx,payload) {palette_open(ctx,"actions");}
 fn vcs_actions(ctx,payload) {palette_open(ctx,"vcs");}
@@ -1215,6 +1243,19 @@ fn sidebar_group(ctx,group,count,total,mixed,folded,paths,merging) {
 }
 
 fn commit_actions(ctx,enabled) {
+    let info = active_commit_info(ctx);
+    if info != () && info.op == "ai_commit" {
+        let cancelling = "cancelling" in info && info.cancelling;
+        let label = if cancelling { "正在取消…" } else { info.label };
+        let cancel_btn = button(ctx, if cancelling { "正在取消…" } else { "取消" }, Fn("cancel_commit"), (), !cancelling)
+            .with_key("ai-commit-cancel").accessibility_label("取消当前提交")
+            .disabled(cancelling)
+            .with_style(style().height(px(28)).padding_x(px(10)).padding_y(px(4)).flex_shrink(false).border(px(1)).border_color(theme_color("danger")).text_color(theme_color("danger")));
+        return row([
+            text(label).with_style(style().font_size(px(12)).text_color(theme_color("text_muted")).flex_grow().min_width(px(0)).whitespace_nowrap().text_ellipsis().overflow_hidden()),
+            cancel_btn
+        ]).with_key("commit-actions").with_style(style().gap(px(8)).items_center());
+    }
     let primary=button(ctx,"Commit",Fn("ai_commit"),(),enabled)
         .with_key("ai-commit").accessibility_label(shortcut_label(ctx,"Commit","alloy.ai_commit"))
         .with_style(style().height(px(28)).padding_y(px(4)).flex_shrink(false).border(px(1)).border_color(theme_color("accent")).background(theme_color("accent")).text_color(theme_color("on_accent")).hover(style().background(theme_color("accent_hover"))));

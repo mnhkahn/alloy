@@ -7,6 +7,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread,
@@ -14,6 +15,11 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(180);
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
 #[cfg(test)]
 mod tests {
@@ -210,6 +216,27 @@ fn configured_agent() -> Result<crate::projects::AcpAgent, String> {
 /// Start the configured ACP agent, send one stateless staged-diff request and return
 /// its final assistant text. The caller retains ownership of the git commit.
 pub fn generate(cwd: &Path, system: &str, prompt: &str) -> Result<String, String> {
+    generate_with_cancel(cwd, system, prompt, None)
+}
+
+pub fn generate_cancellable(
+    cwd: &Path,
+    system: &str,
+    prompt: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    generate_with_cancel(cwd, system, prompt, Some(cancel))
+}
+
+fn generate_with_cancel(
+    cwd: &Path,
+    system: &str,
+    prompt: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     let agent = configured_agent()?;
     let args = command_args(&agent)?;
     let binary = resolve_executable(&args[0])?;
@@ -307,6 +334,9 @@ pub fn generate(cwd: &Path, system: &str, prompt: &str) -> Result<String, String
                          started: Instant|
      -> Result<Value, String> {
         loop {
+            if is_cancelled(cancel) {
+                return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+            }
             if started.elapsed() > TIMEOUT {
                 return Err("ACP agent timed out.".into());
             }
@@ -316,41 +346,51 @@ pub fn generate(cwd: &Path, system: &str, prompt: &str) -> Result<String, String
             } else {
                 TIMEOUT.saturating_sub(started.elapsed())
             };
-            let line = match reader.recv_timeout(wait_for) {
-                Ok(Ok(line)) => line,
-                Ok(Err(error)) => {
-                    return Err(format!("Could not read ACP agent response: {error}"));
+            let wait_deadline = Instant::now() + wait_for;
+            let line = loop {
+                if is_cancelled(cancel) {
+                    return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
                 }
-                Err(RecvTimeoutError::Timeout)
-                    if is_prompt && recover_after_idle && !text.trim().is_empty() =>
-                {
-                    // Some agents stream the requested answer then start a
-                    // tool turn without sending an ACP completion event. For
-                    // one-shot commit text, use the complete idle stream.
-                    return Ok(json!({"stopReason":"end_turn"}));
+                let remaining = wait_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    if is_prompt && recover_after_idle && !text.trim().is_empty() {
+                        // Some agents stream the requested answer then start a
+                        // tool turn without sending an ACP completion event. For
+                        // one-shot commit text, use the complete idle stream.
+                        return Ok(json!({"stopReason":"end_turn"}));
+                    }
+                    return Err("ACP agent timed out.".into());
                 }
-                Err(RecvTimeoutError::Timeout) => return Err("ACP agent timed out.".into()),
-                Err(RecvTimeoutError::Disconnected) => {
-                    let status = child.try_wait().ok().flatten();
-                    let stderr = diagnostics
-                        .lock()
-                        .ok()
-                        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
-                        .filter(|text| !text.is_empty());
-                    return Err(match (status, stderr) {
-                        (Some(status), Some(stderr)) => format!(
-                            "ACP agent closed the connection before replying (exit {status}): {stderr}"
-                        ),
-                        (Some(status), None) => {
-                            format!(
-                                "ACP agent closed the connection before replying (exit {status})."
-                            )
-                        }
-                        (None, Some(stderr)) => {
-                            format!("ACP agent closed the connection before replying: {stderr}")
-                        }
-                        (None, None) => "ACP agent closed the connection before replying.".into(),
-                    });
+                match reader.recv_timeout(remaining.min(CANCEL_POLL)) {
+                    Ok(Ok(line)) => break line,
+                    Ok(Err(error)) => {
+                        return Err(format!("Could not read ACP agent response: {error}"));
+                    }
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        let status = child.try_wait().ok().flatten();
+                        let stderr = diagnostics
+                            .lock()
+                            .ok()
+                            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+                            .filter(|text| !text.is_empty());
+                        return Err(match (status, stderr) {
+                            (Some(status), Some(stderr)) => format!(
+                                "ACP agent closed the connection before replying (exit {status}): {stderr}"
+                            ),
+                            (Some(status), None) => {
+                                format!(
+                                    "ACP agent closed the connection before replying (exit {status})."
+                                )
+                            }
+                            (None, Some(stderr)) => {
+                                format!("ACP agent closed the connection before replying: {stderr}")
+                            }
+                            (None, None) => {
+                                "ACP agent closed the connection before replying.".into()
+                            }
+                        });
+                    }
                 }
             };
             let msg: Value = serde_json::from_str(&line)

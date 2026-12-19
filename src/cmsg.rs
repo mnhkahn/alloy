@@ -2,6 +2,11 @@
 //! prepare the staged diff, compact it for the model, generate, sanitize, commit.
 use crate::git::Repository;
 use crate::llm;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
 const TOTAL_BUDGET: usize = 12 * 1024;
 const FILE_LIMIT: usize = 24 * 1024;
@@ -241,18 +246,38 @@ pub fn generate_and_commit_confirmed(
     repo: &Repository,
     confirmed_tree: Option<&str>,
 ) -> Result<GeneratedCommit, String> {
+    generate_and_commit_with_cancel(repo, confirmed_tree, None)
+}
+
+pub fn generate_and_commit_cancellable(
+    repo: &Repository,
+    confirmed_tree: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<GeneratedCommit, String> {
+    generate_and_commit_with_cancel(repo, confirmed_tree, Some(cancel))
+}
+
+fn generate_and_commit_with_cancel(
+    repo: &Repository,
+    confirmed_tree: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<GeneratedCommit, String> {
     let started = std::time::Instant::now();
     crate::diagnostics::event("commit.start", serde_json::json!({"repo": repo.root}));
-    let result = generate_and_commit_inner(repo, confirmed_tree);
+    let result = generate_and_commit_inner(repo, confirmed_tree, cancel);
     crate::diagnostics::event(
         "commit.finish",
         serde_json::json!({
             "elapsed_ms": started.elapsed().as_millis(),
             "generated": result.is_ok(),
             "committed": result.as_ref().is_ok_and(|value| value.commit_result.is_ok()),
+            "cancelled": is_cancelled(cancel),
         }),
     );
     result.map_err(|error| {
+        if error == crate::pre_commit::CANCELLED_MESSAGE || is_cancelled(cancel) {
+            return crate::pre_commit::CANCELLED_MESSAGE.into();
+        }
         let location = crate::diagnostics::path()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
@@ -263,11 +288,18 @@ pub fn generate_and_commit_confirmed(
 fn generate_and_commit_inner(
     repo: &Repository,
     confirmed_tree: Option<&str>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<GeneratedCommit, String> {
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     let prepared = prepare_confirmed(repo, confirmed_tree).map_err(|error| {
         crate::diagnostics::event("commit.prepare_failed", serde_json::json!({"error": error}));
         error
     })?;
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     let diff = compact(&prepared.diff);
     let user = format!(
         "请为以下暂存的变更生成提交信息。\n\n文件列表：\n{}\n\n统计：\n{}\n\nDiff：\n{}",
@@ -275,10 +307,17 @@ fn generate_and_commit_inner(
         prepared.stat.trim(),
         diff
     );
-    let raw = llm::generate_selected(&repo.root, SYSTEM_PROMPT, &user).map_err(|error| {
+    let raw = match cancel {
+        Some(flag) => llm::generate_selected_cancellable(&repo.root, SYSTEM_PROMPT, &user, flag),
+        None => llm::generate_selected(&repo.root, SYSTEM_PROMPT, &user),
+    }
+    .map_err(|error| {
         crate::diagnostics::event("commit.generation_failed", serde_json::json!({}));
         error
     })?;
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     let message = sanitize(&raw).map_err(|error| {
         crate::diagnostics::event(
             "commit.invalid_output",
@@ -290,6 +329,9 @@ fn generate_and_commit_inner(
         );
         error
     })?;
+    if is_cancelled(cancel) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     // Keep the generated text available to the UI even when Git rejects the commit.
     let commit_result = if confirmed_tree.is_some()
         && confirmed_tree != Some(staged_tree(repo)?.as_str())

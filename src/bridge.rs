@@ -7,7 +7,10 @@ use gpui_rhai::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Default)]
@@ -64,6 +67,25 @@ struct Handler {
     initial: String,
     gate: Arc<Mutex<()>>,
     repo_gates: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    commit_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+struct CommitCancelGuard {
+    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    root: String,
+    token: Arc<AtomicBool>,
+}
+
+impl Drop for CommitCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.cancels.lock()
+            && map
+                .get(&self.root)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
+        {
+            map.remove(&self.root);
+        }
+    }
 }
 
 fn repo_gate(
@@ -339,6 +361,7 @@ impl ScriptViewExtension for GitExtension {
                     initial: self.initial.clone(),
                     gate: self.gate.clone(),
                     repo_gates: Arc::new(Mutex::new(HashMap::new())),
+                    commit_cancels: Arc::new(Mutex::new(HashMap::new())),
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -447,11 +470,44 @@ impl SubscriptionCapabilityHandler for GitWatchSubscription {
 impl AsyncCapabilityHandler for Handler {
     fn start(&mut self, _: &str, input: UiValue) -> Result<TaskWork, String> {
         let data = from_ui(input);
+        let op_name = string(&data, "op");
+        if op_name == "cancel_commit" {
+            let root = string(&data, "root").to_string();
+            let found = if let Ok(map) = self.commit_cancels.lock() {
+                if let Some(cancel_flag) = map.get(&root) {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            return Ok(TaskWork::new(move || {
+                Ok(to_ui(json!({"ok": true, "cancelled": found})))
+            }));
+        }
+        let cancel_guard = if op_name == "ai_commit" {
+            let root = string(&data, "root").to_string();
+            let token = Arc::new(AtomicBool::new(false));
+            if let Ok(mut map) = self.commit_cancels.lock() {
+                map.insert(root.clone(), token.clone());
+            }
+            Some(CommitCancelGuard {
+                cancels: self.commit_cancels.clone(),
+                root,
+                token,
+            })
+        } else {
+            None
+        };
         let watcher = self.watcher.clone();
         let initial = self.initial.clone();
         let gate = self.gate.clone();
         let repo_gates = self.repo_gates.clone();
         Ok(TaskWork::new(move || {
+            let _cancel_guard = cancel_guard;
+            let cancel = _cancel_guard.as_ref().map(|g| g.token.as_ref());
             let op = string(&data, "op");
             // File browsing must remain responsive while ACP/commit holds the mutation gate.
             if op == "select" {
@@ -507,7 +563,7 @@ impl AsyncCapabilityHandler for Handler {
                 }
                 return Ok(to_ui(output));
             }
-            let output = match execute(&data, &initial, &gate) {
+            let output = match execute_with_cancel(&data, &initial, &gate, cancel) {
                 Ok(value) => value,
                 Err(error) => {
                     let repo = Repository::open(string(&data, "root")).ok();
@@ -601,6 +657,15 @@ fn load_pre_commit_settings() -> alloy::pre_commit::PreCommitSettings {
 }
 
 fn execute(data: &Value, initial: &str, settings_gate: &Arc<Mutex<()>>) -> Result<Value, String> {
+    execute_with_cancel(data, initial, settings_gate, None)
+}
+
+fn execute_with_cancel(
+    data: &Value,
+    initial: &str,
+    settings_gate: &Arc<Mutex<()>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Value, String> {
     let op = string(data, "op");
     let path = string(data, "path");
     if op == "projects" || op == "project_summaries" {
@@ -777,6 +842,7 @@ fn execute(data: &Value, initial: &str, settings_gate: &Arc<Mutex<()>>) -> Resul
     let mut message = "Repository refreshed".to_string();
     let mut commit_message = None;
     let mut committed = false;
+    let mut cancelled = false;
     let mut tag_retry = None;
     let mut operation_ok = true;
     match op {
@@ -906,64 +972,118 @@ fn execute(data: &Value, initial: &str, settings_gate: &Arc<Mutex<()>>) -> Resul
             message = "Committed staged changes.".into();
         }
         "ai_commit" => {
+            let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
             let after_commit = alloy::commit::AfterCommit::parse(string(data, "after_commit"))?;
             let confirmed_tree = string(data, "confirmed_tree");
-            if let Some((files, tree)) = alloy::cmsg::sensitive_review(&repo)? {
-                if confirmed_tree != tree {
-                    return Ok(
-                        json!({"ok":false,"message":"AI commit blocked: sensitive filenames require your confirmation.","snapshot":repo.snapshot()?,"document":null,
-                        "sensitive_review":{"files":files,"tree":tree,"root":repo.root.to_string_lossy(),"after_commit":string(data,"after_commit"),"push_tag":flag(data,"push_tag")}}),
-                    );
+            if is_cancelled() {
+                cancelled = true;
+                message = alloy::pre_commit::CANCELLED_MESSAGE.into();
+            } else {
+                if let Some((files, tree)) = alloy::cmsg::sensitive_review(&repo)? {
+                    if confirmed_tree != tree {
+                        return Ok(
+                            json!({"ok":false,"message":"AI commit blocked: sensitive filenames require your confirmation.","snapshot":repo.snapshot()?,"document":null,
+                            "sensitive_review":{"files":files,"tree":tree,"root":repo.root.to_string_lossy(),"after_commit":string(data,"after_commit"),"push_tag":flag(data,"push_tag")}}),
+                        );
+                    }
+                }
+                let pre_commit_res = match cancel {
+                    Some(cancel_flag) => alloy::pre_commit::run_for_repo_cancellable(
+                        &repo,
+                        &load_pre_commit_settings(),
+                        cancel_flag,
+                    ),
+                    None => alloy::pre_commit::run_for_repo(&repo, &load_pre_commit_settings()),
+                };
+                if let Err(error) = pre_commit_res {
+                    if error == alloy::pre_commit::CANCELLED_MESSAGE || is_cancelled() {
+                        cancelled = true;
+                        message = alloy::pre_commit::CANCELLED_MESSAGE.into();
+                    } else {
+                        return Err(error);
+                    }
                 }
             }
-            alloy::pre_commit::run_for_repo(&repo, &load_pre_commit_settings())?;
-            let generated = alloy::cmsg::generate_and_commit_confirmed(
-                &repo,
-                if confirmed_tree.is_empty() {
+            if !cancelled {
+                let confirmed_opt = if confirmed_tree.is_empty() {
                     None
                 } else {
                     Some(confirmed_tree)
-                },
-            )?;
-            commit_message = Some(generated.message);
-            match generated.commit_result {
-                Ok(_) => {
-                    committed = true;
-                    let follow_up = repo
-                        .head_sha()
-                        .map_err(alloy::tag::TagError::Plain)
-                        .and_then(|head| {
-                            alloy::commit::finish(
-                                &repo,
-                                after_commit,
-                                &head,
-                                flag(data, "push_tag"),
-                            )
-                        });
-                    match follow_up {
-                        Ok(done) => message = done,
-                        Err(alloy::tag::TagError::Plain(error)) => {
-                            operation_ok = false;
-                            message = error;
-                        }
-                        Err(alloy::tag::TagError::PushFailed {
-                            message: error,
-                            version,
-                            commit,
-                            remote,
-                            push_url,
-                        }) => {
-                            operation_ok = false;
-                            message = error;
-                            tag_retry = Some(
-                                json!({"version":version,"commit":commit,"remote":remote,"push_url":push_url}),
-                            );
+                };
+                let generated_res = match cancel {
+                    Some(cancel_flag) => alloy::cmsg::generate_and_commit_cancellable(
+                        &repo,
+                        confirmed_opt,
+                        cancel_flag,
+                    ),
+                    None => alloy::cmsg::generate_and_commit_confirmed(&repo, confirmed_opt),
+                };
+                match generated_res {
+                    Err(error)
+                        if error == alloy::pre_commit::CANCELLED_MESSAGE || is_cancelled() =>
+                    {
+                        cancelled = true;
+                        message = alloy::pre_commit::CANCELLED_MESSAGE.into();
+                    }
+                    Err(error) => return Err(error),
+                    Ok(generated) => {
+                        commit_message = Some(generated.message);
+                        match generated.commit_result {
+                            Ok(_) => {
+                                committed = true;
+                                let push_tag = flag(data, "push_tag");
+                                let follow_up = repo
+                                    .head_sha()
+                                    .map_err(alloy::tag::TagError::Plain)
+                                    .and_then(|head| match cancel {
+                                        Some(cancel_flag) => alloy::commit::finish_cancellable(
+                                            &repo,
+                                            after_commit,
+                                            &head,
+                                            push_tag,
+                                            cancel_flag,
+                                        ),
+                                        None => alloy::commit::finish(
+                                            &repo,
+                                            after_commit,
+                                            &head,
+                                            push_tag,
+                                        )
+                                        .map(alloy::commit::FinishOutcome::Completed),
+                                    });
+                                match follow_up {
+                                    Ok(alloy::commit::FinishOutcome::Completed(done)) => {
+                                        message = done
+                                    }
+                                    Ok(alloy::commit::FinishOutcome::Cancelled(done)) => {
+                                        cancelled = true;
+                                        message = done;
+                                    }
+                                    Err(alloy::tag::TagError::Plain(error)) => {
+                                        operation_ok = false;
+                                        message = error;
+                                    }
+                                    Err(alloy::tag::TagError::PushFailed {
+                                        message: error,
+                                        version,
+                                        commit,
+                                        remote,
+                                        push_url,
+                                    }) => {
+                                        operation_ok = false;
+                                        message = error;
+                                        tag_retry = Some(
+                                            json!({"version":version,"commit":commit,"remote":remote,"push_url":push_url}),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                operation_ok = false;
+                                message = error;
+                            }
                         }
                     }
-                }
-                Err(error) => {
-                    operation_ok = false;
-                    message = error;
                 }
             }
         }
@@ -1040,6 +1160,9 @@ fn execute(data: &Value, initial: &str, settings_gate: &Arc<Mutex<()>>) -> Resul
     }
     if op == "ai_commit" {
         result["commit_message"] = json!(commit_message);
+        if cancelled {
+            result["cancelled"] = json!(true);
+        }
         if let Some(retry) = tag_retry {
             result["tag_retry"] = retry;
         }
@@ -1517,5 +1640,49 @@ mod model_settings_tests {
         // Locking repo B must succeed immediately while repo A is busy committing.
         assert!(b.try_lock().is_ok());
         assert!(a2.try_lock().is_err());
+    }
+
+    #[test]
+    fn cancel_commit_signals_active_commit_token_for_repo() {
+        let mut handler = Handler {
+            watcher: Arc::new(Mutex::new(None)),
+            initial: String::new(),
+            gate: Arc::new(Mutex::new(())),
+            repo_gates: Arc::new(Mutex::new(HashMap::new())),
+            commit_cancels: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let root = "/tmp/cancel-test-repo";
+        let _commit_task = handler
+            .start(
+                "execute",
+                to_ui(json!({"op": "ai_commit", "root": root, "after_commit": "tag", "push_tag": true})),
+            )
+            .unwrap();
+        let token = handler
+            .commit_cancels
+            .lock()
+            .unwrap()
+            .get(root)
+            .cloned()
+            .expect("ai_commit must register a cancel token immediately");
+        assert!(!token.load(Ordering::SeqCst));
+
+        // Cancelling a different repo must not affect this repo.
+        let _other_cancel = handler
+            .start(
+                "execute",
+                to_ui(json!({"op": "cancel_commit", "root": "/tmp/other-repo"})),
+            )
+            .unwrap();
+        assert!(!token.load(Ordering::SeqCst));
+
+        // Cancelling the active repo flips the token synchronously inside start().
+        let _cancel_task = handler
+            .start(
+                "execute",
+                to_ui(json!({"op": "cancel_commit", "root": root})),
+            )
+            .unwrap();
+        assert!(token.load(Ordering::SeqCst));
     }
 }

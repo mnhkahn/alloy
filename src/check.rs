@@ -1965,3 +1965,194 @@ fn overlay_count(node: &UiNode) -> usize {
         _ => 0,
     }
 }
+
+#[cfg(test)]
+mod commit_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn all_three_commit_buttons_show_cancel_and_recover_after_cancel() {
+        let sources = EmbeddedScriptSource::new(
+            gpui_rhai_registry::BUNDLED_COMPONENT_SOURCES_BY_ID
+                .iter()
+                .map(|(id, source)| (ModuleId::parse(*id).unwrap(), (*source).to_string()))
+                .chain(std::iter::once((
+                    ModuleId::parse("components/watch_timer").unwrap(),
+                    include_str!("../ui/watch_timer.rhai").to_string(),
+                )))
+                .collect(),
+        );
+        let mut engine = RuntimeEngine::new();
+        engine.set_module_resolver(RestrictedModuleResolver::from_source(&sources).unwrap());
+        let compiled = engine
+            .compile_self_contained_named("main", include_str!("../ui/main.rhai"))
+            .unwrap();
+        let schema = engine.root_state_schema(&compiled).unwrap();
+        let theme_variants: Vec<_> = alloy::themes::all_theme_sources()
+            .into_iter()
+            .map(|(name, source)| load_theme_source(engine.engine(), &name, &source))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut runtime = UiRuntimeState::new();
+        runtime
+            .assets
+            .register(
+                "app",
+                InMemoryAssetProvider::new(crate::ui_assets().into_iter().collect()),
+            )
+            .unwrap();
+        runtime.theme = Some(
+            ThemeManager::from_variants(theme_variants, ThemeSelection::new("Default", "Dark"))
+                .unwrap(),
+        );
+        runtime.windows.register_open("main").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let snapshot = serde_json::json!({
+            "root": root,
+            "branch": "main",
+            "merging": false,
+            "files": [{
+                "path": "a.txt",
+                "old_path": "",
+                "index": "M",
+                "work": " ",
+                "conflict": false
+            }]
+        });
+        let fixture = serde_json::json!({
+            "ok": true,
+            "message": "Loaded",
+            "snapshot": snapshot,
+            "document": null,
+            "committed_paths": []
+        });
+        crate::bridge::GitExtension {
+            initial: String::new(),
+            fixture: Some(fixture),
+            gate: Arc::new(Mutex::new(())),
+            menu_actions: None,
+        }
+        .configure_runtime(&mut runtime)
+        .unwrap();
+        AppManifest::new(ModuleId::parse("main").unwrap())
+            .with_capability("alloy.boot", "*")
+            .unwrap()
+            .with_capability("alloy.git", "*")
+            .unwrap()
+            .with_capability("alloy.audio", "*")
+            .unwrap()
+            .with_capability("alloy.awake", "*")
+            .unwrap()
+            .with_capability("alloy.theme", "*")
+            .unwrap()
+            .with_capability("alloy.menu", "*")
+            .unwrap()
+            .with_capability("alloy.update", "*")
+            .unwrap()
+            .with_capability("alloy.clipboard", "*")
+            .unwrap()
+            .activate(&mut runtime.capabilities)
+            .unwrap();
+
+        let runtime = Rc::new(RefCell::new(runtime));
+        let state_path = ComponentInstancePath::root("View", "main");
+        let mut life = ScriptLifecycle::new(
+            compiled.clone(),
+            runtime.clone(),
+            state_path.clone(),
+            Some("main".into()),
+            BTreeMap::new(),
+            &schema,
+        )
+        .unwrap()
+        .with_view_id("main");
+        life.start(&mut engine).unwrap();
+
+        for (button_key, expected_label) in [
+            ("ai-commit", "AI 提交中…"),
+            ("ai-commit-push", "AI 提交并推送中…"),
+            ("ai-commit-tag", "AI 提交、推送并打标签中…"),
+        ] {
+            let tree = life.render(&mut engine).unwrap();
+            let btn = node_with_key(tree, button_key).expect("commit button must exist");
+            let click = btn
+                .handler("click")
+                .and_then(UiEventHandler::as_script)
+                .unwrap()
+                .clone();
+            let _ = life
+                .invoke_callback_transactional(&engine, &click, UiValue::Null)
+                .unwrap();
+
+            // While committing, the 3 buttons are replaced by status text + Cancel button.
+            let tree = life.render(&mut engine).unwrap();
+            assert!(node_with_key(tree, "ai-commit").is_none());
+            let actions = node_with_key(tree, "commit-actions").unwrap();
+            assert_eq!(text_occurrences(actions, expected_label), 1);
+            let cancel_btn = node_with_key(tree, "ai-commit-cancel")
+                .expect("cancel button must appear while committing");
+            assert_eq!(
+                cancel_btn.attributes().get("disabled"),
+                Some(&UiValue::Bool(false)),
+                "cancel button must be clickable"
+            );
+            assert_eq!(
+                cancel_btn
+                    .handler("click")
+                    .and_then(UiEventHandler::as_script)
+                    .unwrap()
+                    .name(),
+                "cancel_commit"
+            );
+
+            // Clicking Cancel switches to cancelling state and disables the button.
+            let cancel_click = cancel_btn
+                .handler("click")
+                .and_then(UiEventHandler::as_script)
+                .unwrap()
+                .clone();
+            let _ = life
+                .invoke_callback_transactional(&engine, &cancel_click, UiValue::Null)
+                .unwrap();
+            let tree = life.render(&mut engine).unwrap();
+            let cancel_btn = node_with_key(tree, "ai-commit-cancel").unwrap();
+            assert_eq!(
+                cancel_btn.attributes().get("disabled"),
+                Some(&UiValue::Bool(true)),
+                "cancel button must disable while cancelling"
+            );
+            assert_eq!(text_occurrences(cancel_btn, "正在取消…"), 1);
+
+            // Receiving the cancelled result restores all 3 commit buttons with no error banner.
+            let cb = engine.callback(&compiled, "ai_finished").unwrap();
+            let _ = life
+                .invoke_callback_transactional(
+                    &engine,
+                    &cb,
+                    crate::bridge::to_ui(serde_json::json!({
+                        "ok": true,
+                        "cancelled": true,
+                        "committed": false,
+                        "message": "已取消提交",
+                        "snapshot": snapshot,
+                        "document": null
+                    })),
+                )
+                .unwrap();
+            let err = runtime
+                .borrow()
+                .component_state
+                .get(&state_path, "operation_error")
+                .cloned()
+                .unwrap();
+            assert_eq!(err, UiValue::String(String::new()));
+            let tree = life.render(&mut engine).unwrap();
+            assert!(node_with_key(tree, "ai-commit").is_some());
+            assert!(node_with_key(tree, "ai-commit-push").is_some());
+            assert!(node_with_key(tree, "ai-commit-tag").is_some());
+            assert!(node_with_key(tree, "ai-commit-cancel").is_none());
+        }
+    }
+}

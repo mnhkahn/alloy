@@ -7,6 +7,7 @@ use std::{
     io::{Read, Seek, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +22,14 @@ pub(crate) fn is_text_preview(bytes: &[u8]) -> bool {
 pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     run_index(dir, args, input, None, 120)
 }
+pub fn run_cancellable(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    run_index_with_cancel(dir, args, input, None, 120, Some(cancel))
+}
 fn run_index(
     dir: &Path,
     args: &[&str],
@@ -28,6 +37,19 @@ fn run_index(
     index: Option<&Path>,
     timeout_secs: u64,
 ) -> Result<Vec<u8>> {
+    run_index_with_cancel(dir, args, input, index, timeout_secs, None)
+}
+fn run_index_with_cancel(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    index: Option<&Path>,
+    timeout_secs: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+    }
     let mut stdout = tempfile::tempfile().map_err(err)?;
     let mut stderr = tempfile::tempfile().map_err(err)?;
     let mut stdin = tempfile::tempfile().map_err(err)?;
@@ -65,6 +87,11 @@ fn run_index(
     let status = loop {
         if let Some(status) = child.try_wait().map_err(err)? {
             break status;
+        }
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -1293,6 +1320,15 @@ impl Repository {
             .is_empty())
     }
     fn push(&self) -> Result<String> {
+        self.push_with_cancel(None)
+    }
+    pub fn push_cancellable(&self, cancel: &AtomicBool) -> Result<String> {
+        self.push_with_cancel(Some(cancel))
+    }
+    fn push_with_cancel(&self, cancel: Option<&AtomicBool>) -> Result<String> {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err(crate::pre_commit::CANCELLED_MESSAGE.into());
+        }
         let branch = self
             .cmd(&["symbolic-ref", "--quiet", "--short", "HEAD"])
             .map_err(|_| "Cannot push from detached HEAD. Check out a branch first.".to_string())?;
@@ -1303,12 +1339,23 @@ impl Repository {
         // Read configured tracking information even if its remote-tracking ref is missing.
         let upstream = self.cmd(&["for-each-ref", "--format=%(upstream)", &reference])?;
         if !upstream.trim().is_empty() {
-            return self.cmd(&["push"]);
+            return match cancel {
+                Some(flag) => text(run_cancellable(&self.root, &["push"], None, flag)?),
+                None => self.cmd(&["push"]),
+            };
         }
         let remote = self.push_remote()?;
         self.push_url(&remote)?;
         let refspec = format!("{reference}:{reference}");
-        let output = self.cmd(&["push", "--set-upstream", "--", &remote, &refspec])?;
+        let output = match cancel {
+            Some(flag) => text(run_cancellable(
+                &self.root,
+                &["push", "--set-upstream", "--", &remote, &refspec],
+                None,
+                flag,
+            )?)?,
+            None => self.cmd(&["push", "--set-upstream", "--", &remote, &refspec])?,
+        };
         Ok(format!(
             "Pushed {branch} and set upstream to {remote}/{branch}.\n{output}"
         ))
