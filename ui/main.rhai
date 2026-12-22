@@ -17,6 +17,7 @@ fn state_schema() { #{ fields: #{
     awake_enabled: bool_field(false), awake_active: bool_field(false), awake_detail: string_field("勾选后，在 Codex、Kimi、OpenCode 或 Claude Code 工作时保持系统和屏幕唤醒，防止闲置熄屏后自动锁屏。"),
     awake_open: bool_field(false), awake_error: string_field(""),
     awake_agents: #{schema:#{type:"ui_value"}, "default":#{type:"null"}},
+    app_version: string_field(""),
     root: string_field(""), url: string_field(""), filter: string_field(""), message: string_field("Opening Alloy…"), commit: string_field(""),
     draft: string_field(""), mode: string_field("split"), tab: string_field("work"), confirm: string_field(""),
     hide_unchanged: bool_field(true), mode_open: bool_field(false), whitespace_open: bool_field(false), whitespace: string_field("exact"),
@@ -422,6 +423,7 @@ fn switch_guard(ctx) {
     true
 }
 fn init(ctx) {
+    ctx.set_state("app_version", ctx.call_capability("alloy.boot", "version", ()));
     let shortcuts = ctx.call_capability("alloy.boot","shortcuts",()); ctx.set_state("shortcuts",shortcuts);
     let registered = []; for shortcut in shortcuts { if !registered.contains(shortcut.action) {ctx.register_action(shortcut.action,Fn(shortcut.handler)); registered.push(shortcut.action);} }
     let themes = ctx.call_capability("alloy.theme","catalog",()); ctx.set_state("themes",themes);
@@ -1895,7 +1897,8 @@ fn repository_status(ctx, s) {
 fn status_bar(ctx,s) {
     row([
         text(if ctx.get_state("selecting") {`Loading ${ctx.get_state("pending_path")}…`} else {ctx.get_state("message")}).with_key("status").with_style(style().font_size(px(11)).flex_grow().min_width(px(0)).max_height(px(60)).overflow_y_scroll().text_color(theme_color("text_muted"))),
-        repository_status(ctx,s)
+        repository_status(ctx,s),
+        small(`v${ctx.get_state("app_version")}`).with_key("app-version").with_style(style().flex_shrink(false))
     ]).with_key("status-bar").with_style(style().padding_x(px(10)).padding_y(px(4)).min_height(px(24)).flex_shrink(false).gap(px(12)).items_center().justify_between().background(theme_color("surface_raised")))
 }
 fn error_banner(ctx) {

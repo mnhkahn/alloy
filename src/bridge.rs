@@ -292,6 +292,13 @@ impl ScriptViewExtension for GitExtension {
                     version: semver::Version::new(1, 0, 0),
                     methods: BTreeMap::from([
                         (
+                            "version".into(),
+                            CapabilityMethod {
+                                input: ValueSchema::Null,
+                                output: ValueSchema::UiValue,
+                            },
+                        ),
+                        (
                             "file_rows".into(),
                             CapabilityMethod {
                                 input: ValueSchema::UiValue,
@@ -1365,6 +1372,9 @@ mod awake_preferences_tests {
 }
 impl CapabilityHandler for Boot {
     fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
+        if method == "version" {
+            return Ok(UiValue::String(env!("CARGO_PKG_VERSION").into()));
+        }
         if method == "file_rows" {
             return Ok(to_ui(alloy::projects::file_rows(&from_ui(input))));
         }
