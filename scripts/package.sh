@@ -5,6 +5,7 @@ sh scripts/prepare-dependency.sh
 sh scripts/prepare-sparkle.sh
 profile="${1:-release}"
 version=$(python3 scripts/bundle-info.py --version "${2:-}")
+export ALLOY_VERSION="$version"
 if [ "$profile" = "release" ]; then
     cargo build --release --locked
 elif [ "$profile" = "debug" ]; then

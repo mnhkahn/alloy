@@ -1373,7 +1373,8 @@ mod awake_preferences_tests {
 impl CapabilityHandler for Boot {
     fn call(&mut self, method: &str, input: UiValue) -> Result<UiValue, String> {
         if method == "version" {
-            return Ok(UiValue::String(env!("CARGO_PKG_VERSION").into()));
+            let version = option_env!("ALLOY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+            return Ok(UiValue::String(version.into()));
         }
         if method == "file_rows" {
             return Ok(to_ui(alloy::projects::file_rows(&from_ui(input))));
